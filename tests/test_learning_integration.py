@@ -11,7 +11,7 @@ PAGES = [
     "Learning Home", "01 Stock Market Basics", "02 Reading Stock Charts",
     "02A Candlestick Patterns", "02B Technical Indicators", "03 How Orders Work",
     "04 Researching a Company", "05 Why Stock Prices Move",
-    "06 Risk & Investor Protection", "Final Quiz", "Data & Methods",
+    "06 Risk & Investor Protection", "Portfolio Review", "Final Quiz", "Data & Methods",
 ]
 
 
@@ -24,7 +24,7 @@ def test_drawer_opens_each_course_page_in_main_app(index, page):
     app = AppTest.from_file(str(ROOT / "dashboard/app.py"), default_timeout=45).run()
     app.button(key="open_study_path").click().run()
     assert_clean(app)
-    assert len([b for b in app.button if (b.key or "").startswith("study_lesson_")]) == 11
+    assert len([b for b in app.button if (b.key or "").startswith("study_lesson_")]) == 12
     app.button(key=f"study_lesson_{index}").click().run()
     assert_clean(app)
     assert app.session_state["nav"] == "Lesson"
@@ -32,7 +32,7 @@ def test_drawer_opens_each_course_page_in_main_app(index, page):
     assert not any(radio.key == "main_nav" for radio in app.radio)
     assert "Your study path" not in [item.value for item in app.subheader]
     assert app.pills(key="nav_pills").options == [
-        "Home", "Market Overview", "Screener", "Live Quotes", "Returns & Risk", "Stock Research",
+        "Home", "Market Overview", "Screener", "Stock Research",
     ]
     assert not app.sidebar.radio
     assert app.button(key="open_study_path")

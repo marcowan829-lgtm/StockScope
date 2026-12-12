@@ -18,13 +18,6 @@ def test_candle_axis_includes_wicks(dashboard):
     assert top > 200
 
 
-def test_baseline_line_keeps_segments_at_exact_crossing(dashboard):
-    dates = pd.date_range("2026-10-02 09:30", periods=3, freq="5min")
-    high_x, high_y, low_x, low_y = dashboard._split_at_baseline(dates, [101, 100, 99], 100)
-    assert high_y == [101, 100, None]
-    assert low_y == [None, 100, 99]
-
-
 def test_extended_hours_are_visible_when_requested(dashboard):
     frame = ohlc(pd.DatetimeIndex(["2026-10-02 08:00", "2026-10-02 10:00", "2026-10-02 18:00"]))
     fig = dashboard.build_price_chart(frame, "AAPL", "Candle", include_extended=True)

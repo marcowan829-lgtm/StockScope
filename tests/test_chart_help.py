@@ -6,18 +6,15 @@ from conftest import ROOT
 
 
 @pytest.mark.parametrize("page,key,title", [
-    ("Home", "home", "Price chart: line"),
+    ("Home", "home", "Price chart: candles and volume"),
     ("Market Overview", "heatmap", "Group monthly returns"),
-    ("Market Overview", "ranking", "Top performers in this window"),
     ("Market Overview", "gainers", "Daily movers: highest changes"),
     ("Market Overview", "losers", "Daily movers: lowest changes"),
     ("Market Overview", "volume", "Trading volume leaders"),
-    ("Returns & Risk", "comparison", "Compare performance: everyone starts at 100"),
-    ("Returns & Risk", "risk", "Return versus price swings"),
+    ("Screener", "comparison", "Compare performance: everyone starts at 100"),
+    ("Screener", "risk", "Return versus price swings"),
     ("Stock Research", "stock", "Historical daily candles"),
-    ("Live Quotes", "intraday", "Intraday candles: one trading day"),
     ("Index", "index_price", "Price chart: candles and volume"),
-    ("Index", "index_comparison", "Compare performance: everyone starts at 100"),
 ])
 def test_question_buttons_open_the_correct_right_drawer(page, key, title):
     app = AppTest.from_file(str(ROOT / "dashboard/app.py"), default_timeout=30)
@@ -45,7 +42,7 @@ def test_question_buttons_open_the_correct_right_drawer(page, key, title):
 
 @pytest.mark.parametrize("kind,title", [
     ("Line", "Price chart: line"), ("Candle", "Price chart: candles and volume"),
-    ("Area", "Price chart: area"), ("Baseline", "Price chart: baseline"),
+    ("Area", "Price chart: area"),
 ])
 def test_price_help_follows_selected_chart_and_preserves_range(kind, title):
     app = AppTest.from_file(str(ROOT / "dashboard/app.py"), default_timeout=30).run()
@@ -62,15 +59,12 @@ def test_price_help_follows_selected_chart_and_preserves_range(kind, title):
     ("Home", "home", "Line", "price_line", "02 Reading Stock Charts"),
     ("Home", "home", "Candle", "price_candle", "02A Candlestick Patterns"),
     ("Home", "home", "Area", "price_area", "02 Reading Stock Charts"),
-    ("Home", "home", "Baseline", "price_baseline", "02 Reading Stock Charts"),
     ("Market Overview", "heatmap", None, "heatmap", "01 Stock Market Basics"),
-    ("Market Overview", "ranking", None, "ranking", "01 Stock Market Basics"),
     ("Market Overview", "gainers", None, "gainers", "05 Why Stock Prices Move"),
     ("Market Overview", "losers", None, "losers", "05 Why Stock Prices Move"),
     ("Market Overview", "volume", None, "volume", "02 Reading Stock Charts"),
-    ("Returns & Risk", "comparison", None, "comparison", "01 Stock Market Basics"),
-    ("Returns & Risk", "risk", None, "risk", "06 Risk & Investor Protection"),
-    ("Live Quotes", "intraday", None, "intraday", "02A Candlestick Patterns"),
+    ("Screener", "comparison", None, "comparison", "01 Stock Market Basics"),
+    ("Screener", "risk", None, "risk", "06 Risk & Investor Protection"),
     ("Stock Research", "stock", None, "stock", "02A Candlestick Patterns"),
 ])
 def test_chart_help_opens_the_related_lesson(page, key, kind, topic, lesson):

@@ -21,7 +21,7 @@ def test_learn_pages(page):
 
 
 @pytest.mark.parametrize("page", [
-    "Home", "Index", "Market Overview", "Screener", "Live Quotes", "Returns & Risk", "Stock Research",
+    "Home", "Index", "Market Overview", "Screener", "Stock Research",
 ])
 def test_dashboard_pages(page):
     app = AppTest.from_file(str(ROOT / "dashboard/app.py"), default_timeout=30)
@@ -47,16 +47,16 @@ def test_all_technical_indicator_options():
 
 def test_dashboard_chart_controls_and_persistence():
     app = AppTest.from_file(str(ROOT / "dashboard/app.py"), default_timeout=30).run()
-    for chart_type in ["Line", "Candle", "Area", "Baseline"]:
+    for chart_type in ["Line", "Candle", "Area"]:
         app.segmented_control(key="chart_type").set_value(chart_type).run()
-        for chart_range in ["1D", "5D", "1M", "6M", "1Y", "All Time"]:
+        for chart_range in ["1D", "1M", "6M", "1Y"]:
             app.pills(key="chart_range").set_value(chart_range).run()
             assert_clean(app)
     app.pills(key="nav_pills").set_value("Screener").run()
     app.pills(key="nav_pills").set_value("Home").run()
     assert_clean(app)
-    assert app.segmented_control(key="chart_type").value == "Baseline"
-    assert app.pills(key="chart_range").value == "All Time"
+    assert app.segmented_control(key="chart_type").value == "Area"
+    assert app.pills(key="chart_range").value == "1Y"
 
 
 def test_index_switch_and_full_chart():
@@ -75,7 +75,7 @@ def test_index_switch_and_full_chart():
 
 def test_market_tools_are_reachable_from_top_navigation():
     app = AppTest.from_file(str(ROOT / "dashboard/app.py"), default_timeout=30).run()
-    sections = ["Home", "Market Overview", "Screener", "Live Quotes", "Returns & Risk", "Stock Research"]
+    sections = ["Home", "Market Overview", "Screener", "Stock Research"]
     assert app.pills(key="nav_pills").options == sections
     for page in sections[1:]:
         app.pills(key="nav_pills").set_value(page).run()
@@ -96,7 +96,7 @@ def test_language_toggle_switches_to_hong_kong_traditional_chinese():
     assert_clean(app)
     assert app.pills(key="lang_pills").options == ["EN", "繁"]
     assert app.pills(key="nav_pills").options == [
-        "Home", "Market Overview", "Screener", "Live Quotes", "Returns & Risk", "Stock Research",
+        "Home", "Market Overview", "Screener", "Stock Research",
     ]
     app.pills(key="lang_pills").set_value("繁").run()
     assert_clean(app)
@@ -110,7 +110,7 @@ def test_language_toggle_switches_to_hong_kong_traditional_chinese():
 
 @pytest.mark.parametrize("tab,page", [
     ("Overview", "Market Overview"), ("Screener", "Screener"),
-    ("Live quotes", "Live Quotes"), ("Returns & risk", "Returns & Risk"), ("Stock", "Stock Research"),
+    ("Live quotes", "Market Overview"), ("Returns & risk", "Screener"), ("Stock", "Stock Research"),
 ])
 def test_existing_market_sessions_migrate(tab, page):
     app = AppTest.from_file(str(ROOT / "dashboard/app.py"), default_timeout=30)
@@ -123,7 +123,7 @@ def test_existing_market_sessions_migrate(tab, page):
     assert app.pills(key="nav_pills").value == page
 
 
-@pytest.mark.parametrize("removed_page", ["Learn", "Watchlist"])
+@pytest.mark.parametrize("removed_page", ["Learn", "Watchlist", "Live Quotes"])
 def test_removed_dashboard_sections_return_to_home(removed_page):
     app = AppTest.from_file(str(ROOT / "dashboard/app.py"), default_timeout=30)
     app.session_state["nav"] = removed_page
@@ -134,14 +134,20 @@ def test_removed_dashboard_sections_return_to_home(removed_page):
     assert app.pills(key="nav_pills").value == "Home"
 
 
-def test_stock_and_live_links_use_new_navigation():
+def test_legacy_returns_and_risk_opens_screener():
+    app = AppTest.from_file(str(ROOT / "dashboard/app.py"), default_timeout=30)
+    app.session_state["nav"] = "Returns & Risk"
+    app.run()
+    assert_clean(app)
+    assert app.session_state["nav"] == "Screener"
+    assert app.pills(key="nav_pills").value == "Screener"
+
+
+def test_stock_details_link_opens_stock_research():
     app = AppTest.from_file(str(ROOT / "dashboard/app.py"), default_timeout=30).run()
     next(button for button in app.button if button.label == "Open stock details").click().run()
     assert_clean(app)
     assert app.pills(key="nav_pills").value == "Stock Research"
-    next(button for button in app.button if button.label == "Open live quotes").click().run()
-    assert_clean(app)
-    assert app.pills(key="nav_pills").value == "Live Quotes"
 
 
 def test_financial_statement_and_metric_controls():
