@@ -34,32 +34,45 @@ Chart-help popups also include a **Want to learn more?** description and an arro
 
 The guide opens with an annotated example drawing: three numbered notes, curved arrows, and highlighted values. Each chart family has its own illustration in `dashboard/chart_examples.py`. Longer explanations are available in the collapsed **Read more** section. Drawings use fictional data and include accessible text descriptions.
 
-```bash
+## How to run (Windows)
+
+You need **Python 3.11+** and internet (the app downloads market data with `yfinance`).
+
+**1. Get the latest code from GitHub** (Command Prompt or VS Code terminal):
+
+```bat
+git clone https://github.com/marcowan829-lgtm/StockScope.git
+cd StockScope
+```
+
+If you already cloned the folder, open that folder and update it instead of cloning again:
+
+```bat
+cd StockScope
+git pull origin main
+```
+
+**2. Start the website** — you must be inside the `dashboard` folder:
+
+```bat
 cd dashboard
-python3 -m venv .venv
-source .venv/bin/activate   # Windows: .venv\Scripts\activate
 python -m pip install -r requirements.txt
 python -m streamlit run app.py
 ```
 
-On Windows you can also double-click `dashboard/start_windows.bat`.
+The terminal prints a Local URL. Open **http://localhost:8501** in a browser. Leave the terminal window open while you use the site; closing it stops the app.
 
-Open **http://localhost:8501**. Needs Python 3.11+ and internet (`yfinance`).
+In VS Code: File → Open Folder → choose `StockScope`, then Terminal → New Terminal, and run the two `cd dashboard` / `python -m streamlit run app.py` commands above.
+
+Shortcut: double-click `dashboard\start_windows.bat`.
+
+If the browser still shows an old layout (Live Quotes / Baseline charts), the old Streamlit process is still running. Close that terminal, then start again from the `dashboard` folder after `git pull`.
 
 ## Integrated learning
 
 Click the **book icon inside the semicircle at the right edge** of a market page. A white study-path drawer lists all lessons, **Portfolio Review**, the final quiz and Data & Methods. Click any item to display it across the content area below the existing site navigation. Lesson 04 uses the fictional Orange Grove Drinks case; Lesson 05 includes an earnings case study; Portfolio Review tracks eight virtual $100,000 decisions. The site opens in Traditional Chinese (`?lang=en` switches to English). The study path stays in the book-button popup, so lesson pages have no permanent study-path panel. Learning Home, lessons, cards, quiz results and chart backgrounds all use white surfaces. Use **Back to markets** to return; the watchlist, chart settings and completed lessons remain in the session.
 
 Learner-facing text is available in English and Hong Kong Traditional Chinese. Indicator and financial-statement names follow [TradingView Technical Ratings](https://www.tradingview.com/support/solutions/43000614331-technical-ratings/), [candlestick terminology](https://www.tradingview.com/support/solutions/43000745269-introduction-to-candlestick-charts-and-patterns/) and [financial data terminology](https://www.tradingview.com/support/solutions/43000543506-how-to-access-financial-data-on-tradingview/). The explanations are written independently for beginners.
-
-Run the combined app from Terminal:
-
-```bash
-cd /Users/tamcalix/Desktop/StockScope/dashboard
-./.venv/bin/python -m streamlit run app.py
-```
-
-For a new environment, complete the dependency setup in the Dashboard section first.
 
 The source learning folder is preserved separately. `learn/app.py` remains available as a standalone course, but a second server is not needed for the combined website. Progress is session-based and may reset when the app/server restarts.
 
