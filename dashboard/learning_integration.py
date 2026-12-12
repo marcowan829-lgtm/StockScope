@@ -16,6 +16,7 @@ COURSE_PAGES = [
     ("04 Researching a Company", "Researching a Company", "15–20 min"),
     ("05 Why Stock Prices Move", "Why Stock Prices Move", "6–8 min"),
     ("06 Risk & Investor Protection", "Risk & Investor Protection", "6–8 min"),
+    ("Portfolio Review", "Portfolio Review", "8 decisions"),
     ("Final Quiz", "Final Quiz", "24 questions"),
     ("Data & Methods", "Data & Methods", "Sources & downloads"),
 ]
@@ -27,12 +28,16 @@ def open_lesson(page: str) -> None:
     st.session_state.learn_embedded = True
     st.session_state.main_sidebar_collapsed = False
     st.session_state._pending_nav_pills = None
+    # The dashboard consumes this flag at the end of main() and scrolls back to
+    # the top of the lesson area, so a click never lands at the page bottom.
+    st.session_state["_scroll_to_top"] = True
 
 
 def return_to_markets() -> None:
     st.session_state.nav = "Home"
     st.session_state._pending_nav_pills = "Home"
     st.session_state.learn_embedded = False
+    st.session_state["_scroll_to_top"] = True
 
 
 @st.dialog(t("Your study path"), position="right", width="small")

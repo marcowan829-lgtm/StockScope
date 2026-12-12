@@ -2891,34 +2891,33 @@ def main() -> None:
     )
 
     if reset_viewport_to_top:
+        sequence = int(st.session_state.get("_scroll_sequence", 0)) + 1
+        st.session_state["_scroll_sequence"] = sequence
         st.components.v1.html(
-            """<script>
-            (() => {
-              const scrollTop = () => {
-                try {
-                  const parentWindow = window.parent;
-                  const parentDocument = parentWindow.document;
-                  const targets = [
-                    parentDocument.querySelector('section.main'),
-                    parentDocument.querySelector('[data-testid="stAppViewContainer"]'),
-                    parentDocument.scrollingElement,
-                    parentDocument.documentElement,
-                    parentDocument.body
-                  ].filter(Boolean);
-                  for (const target of targets) target.scrollTop = 0;
-                  parentWindow.scrollTo(0, 0);
-                } catch (error) {
-                  window.scrollTo(0, 0);
-                }
-              };
-              scrollTop();
-              requestAnimationFrame(scrollTop);
-              setTimeout(scrollTop, 120);
-              setTimeout(scrollTop, 320);
-              setTimeout(scrollTop, 650);
-            })();
+            f"""<div style="height:1px;width:1px;overflow:hidden;color:transparent">{sequence}</div>
+            <script>
+            (() => {{
+              const jumpToTop = () => {{
+                try {{
+                  const host = window.parent;
+                  const doc = host.document;
+                  // Streamlit 1.6x keeps the scroll position on [data-testid="stMain"].
+                  // Older builds exposed section.main, so keep it as a fallback.
+                  const main = doc.querySelector('[data-testid="stMain"]')
+                    || doc.querySelector('section.main')
+                    || doc.querySelector('main');
+                  if (main && typeof main.scrollTo === 'function') {{
+                    main.scrollTo({{ top: 0, left: 0, behavior: 'instant' }});
+                  }} else if (typeof host.scrollTo === 'function') {{
+                    host.scrollTo(0, 0);
+                  }}
+                }} catch (error) {{ /* sandboxed parent access must not break the page */ }}
+              }};
+              // One delayed pass only: repeated retries can pull readers back while they read.
+              window.requestAnimationFrame(() => window.setTimeout(jumpToTop, 120));
+            }})();
             </script>""",
-            height=0,
+            height=1,
             scrolling=False,
         )
 

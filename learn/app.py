@@ -37,8 +37,12 @@ if not _EMBEDDED:
         page_icon="📚", layout="wide", initial_sidebar_state="expanded",
     )
 _style_scope = ".st-key-learning_content" if _EMBEDDED else ".stApp"
+try:
+    _styles_css = Path(__file__).with_name("styles.css").read_text(encoding="utf-8")
+except OSError:
+    _styles_css = ""
 st.markdown('<span class="learning-style-marker"></span>' +
-            Path(__file__).with_name("styles.css").read_text().replace("@SCOPE@", _style_scope),
+            _styles_css.replace("@SCOPE@", _style_scope),
             unsafe_allow_html=True)
 if not _EMBEDDED:
     st.markdown('<style>.stApp,[data-testid="stAppViewContainer"],[data-testid="stHeader"],[data-testid="stSidebar"]{background:#fff;color:#131722;}</style>', unsafe_allow_html=True)
@@ -93,7 +97,7 @@ LESSON_GUIDE = {
         "objective": 'Explain share ownership, primary and secondary markets, market participants, how prices form, returns and key risks.',
         "learn": 'Start with why companies issue shares, then learn who participates and how stocks differ from other investments.',
         "explore": 'Build number skills by calculating market capitalization, ownership percentage and a simple total return.',
-        "practice": 'Complete the knowledge check and explain your reasoning using price, share count and risk.',
+        "practice": 'Explain your reasoning using price, share count and risk.',
         "reflect": 'If someone says a company is more expensive just because its share price is higher, what other information would you check?',
     },
     'Reading Stock Charts': {
@@ -101,7 +105,7 @@ LESSON_GUIDE = {
         "objective": 'Identify open, high, low and close (OHLC), explain volume, and understand why a chart cannot prove what happens next.',
         "learn": 'Learn the meaning of open, high, low, close and trading volume.',
         "explore": 'Choose a security and hover over candles and volume bars to compare dates.',
-        "practice": 'Explain what a sudden increase in volume can mean; try again if needed.',
+        "practice": 'Explain what a sudden increase in volume can mean using the chart on the page.',
         "reflect": 'Besides colour, what information should you check when reading a candlestick chart?',
     },
     'Candlestick Patterns': {
@@ -109,7 +113,7 @@ LESSON_GUIDE = {
         "objective": 'Recognise common single-candle, two-candle, three-candle and continuation patterns. Explain why trend, location and confirmation matter.',
         "learn": 'Learn bodies, upper and lower wicks, and proportions; then explore single and multiple-candle patterns.',
         "explore": 'Compare synthetic candle examples, then look for similar structures in real historical prices.',
-        "practice": 'Answer pattern and context questions, review explanations and try again.',
+        "practice": 'Read the pattern gallery, then look for similar structures in real historical candles.',
         "reflect": 'When you recognise a pattern, which three types of context would you check?',
     },
     'Technical Indicators': {
@@ -225,14 +229,119 @@ def load_prices(tickers: tuple[str, ...], period: str) -> pd.DataFrame:
     return result[cols]
 
 
-def safe_prices(tickers: Iterable[str], period: str) -> tuple[pd.DataFrame, str | None]:
+
+# ------------------------------------------------------------------
+# Fallback price source: Sina US quotes through akshare
+# ------------------------------------------------------------------
+# yfinance requests query1.finance.yahoo.com, which is unreachable on many
+# networks (and rate-limits hard on shared IPs). akshare serves the same daily
+# OHLCV columns from Sina with no key, so charts keep working when Yahoo is
+# blocked. The extra dependency is optional: it is imported lazily and only
+# consulted when the primary source fails or returns nothing.
+_PERIOD_LOOKBACK_DAYS: dict[str, int | None] = {
+    "5d": 8, "1mo": 35, "3mo": 95, "6mo": 185,
+    "1y": 370, "5y": 1830, "10y": 3660, "max": None,
+}
+_SINA_COLUMN_NAMES = {
+    "日期": "date", "开盘": "open", "最高": "high",
+    "最低": "low", "收盘": "close", "成交量": "volume",
+}
+
+
+def akshare_available() -> bool:
+    """True when the optional fallback package is installed."""
     try:
-        data = load_prices(tuple(dict.fromkeys(tickers)), period)
-        if data.empty:
-            return data, t('No market data was returned. Check your connection or try again later.')
-        return data, None
+        import akshare  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def akshare_history(ticker: str, period: str) -> pd.DataFrame:
+    """Daily OHLCV for one US ticker from Sina, normalized to the app schema."""
+    import akshare as ak
+
+    # The interface was renamed in akshare 1.20.46; support both names.
+    fetcher = getattr(ak, "stock_us_hist_sina", None) or getattr(ak, "stock_us_daily", None)
+    if fetcher is None:
+        raise RuntimeError("This akshare build has no US daily price interface.")
+    raw = fetcher(symbol=ticker)
+    if raw is None or raw.empty:
+        return pd.DataFrame()
+
+    frame = raw.copy()
+    frame.columns = [str(c).strip() for c in frame.columns]
+    frame = frame.rename(columns={c: c.lower() for c in frame.columns})
+    frame = frame.rename(columns=_SINA_COLUMN_NAMES)
+    if "date" not in frame.columns or "close" not in frame.columns:
+        raise RuntimeError(f"Unexpected akshare columns for {ticker}.")
+
+    frame["date"] = pd.to_datetime(frame["date"], errors="coerce")
+    for column in ("open", "high", "low", "close", "volume"):
+        if column not in frame.columns:
+            frame[column] = np.nan
+        frame[column] = pd.to_numeric(frame[column], errors="coerce")
+    frame = frame.dropna(subset=["date", "close"]).drop_duplicates("date", keep="last").sort_values("date")
+
+    # akshare returns full history, so cut the requested window from the tail.
+    lookback = _PERIOD_LOOKBACK_DAYS.get(period, 370)
+    if lookback is not None and not frame.empty:
+        anchor = frame["date"].max()
+        frame = frame.loc[frame["date"] >= anchor - pd.Timedelta(int(lookback), "D")]
+
+    frame["ticker"] = ticker
+    return frame[["date", "open", "high", "low", "close", "volume", "ticker"]].reset_index(drop=True)
+
+
+def load_prices_akshare(tickers: tuple[str, ...], period: str) -> pd.DataFrame:
+    """Same contract as load_prices, served by the Sina fallback."""
+    cols = ["date", "ticker", "open", "high", "low", "close", "volume"]
+    frames: list[pd.DataFrame] = []
+    problems: list[str] = []
+    for ticker in tickers:
+        try:
+            one = akshare_history(ticker, period)
+        except Exception as exc:
+            problems.append(f"{ticker}: {exc}")
+            continue
+        if not one.empty:
+            frames.append(one)
+    if not frames:
+        if problems:
+            raise RuntimeError("; ".join(problems)[:300])
+        return pd.DataFrame(columns=cols)
+    return pd.concat(frames, ignore_index=True)[cols]
+
+
+def safe_prices(tickers: Iterable[str], period: str) -> tuple[pd.DataFrame, str | None]:
+    """Load history from Yahoo first, then fall back to the Sina endpoint.
+
+    The fallback keeps the lesson usable when Yahoo is blocked or rate-limits
+    the request; the warning is only shown when both sources fail.
+    """
+    symbols = tuple(dict.fromkeys(tickers))
+    empty = pd.DataFrame(columns=["date", "ticker", "open", "high", "low", "close", "volume"])
+    primary_error: str | None = None
+    data = empty
+    try:
+        data = load_prices(symbols, period)
+        if not data.empty:
+            return data, None
+        primary_error = t('No market data was returned. Check your connection or try again later.')
     except Exception as exc:
-        return pd.DataFrame(columns=["date", "ticker", "open", "high", "low", "close", "volume"]), str(exc)
+        primary_error = str(exc)
+
+    try:
+        fallback = load_prices_akshare(symbols, period)
+        if not fallback.empty:
+            return fallback, None
+    except Exception:
+        # Both sources failed: keep the original message rather than the fallback's.
+        pass
+
+    return data, primary_error
+
 
 
 
@@ -298,7 +407,7 @@ def find_dual_golden_cross_case(data: pd.DataFrame, future_bars: int = 20, max_g
 def load_dual_golden_cross_case() -> dict | None:
     """Fetch five years of real Yahoo Finance daily history and select a double-bullish-crossover case."""
     symbols = ("NVDA", "AAPL", "MSFT", "AMD", "SPY", "QQQ")
-    raw = load_prices(symbols, "5y")
+    raw, _ = safe_prices(symbols, "5y")
     if raw is None or raw.empty:
         return None
     # Keep the exercise strictly historical and stop the visible/revealed window by 2026-10-06.
@@ -418,7 +527,7 @@ def dual_signal_figure(
         hoverlabel=dict(bgcolor="#ffffff", font_color="#131722", font_size=13, bordercolor="#8ba2bd"),
     )
     fig.update_xaxes(
-        range=[first_date - pd.Timedelta(days=1), chart_end + pd.Timedelta(days=2)],
+        range=[first_date - pd.Timedelta(1, "D"), chart_end + pd.Timedelta(2, "D")],
         rangeslider_visible=False, showgrid=True, gridcolor="rgba(180,204,232,.15)",
         linecolor="rgba(180,204,232,.35)", tickfont=dict(color="#6a6d78", size=11),
     )
@@ -576,7 +685,7 @@ Plotting a cloud ahead does not mean it knows future prices: it shifts already c
 
     title, lesson_markdown = lessons[choice]
     content_heading(title)
-    st.markdown(lesson_markdown)
+    st.markdown(t(lesson_markdown))
 
 
 def render_final_answer_review(number: int, question: str, options: list[str], selected: int,
@@ -604,7 +713,7 @@ def render_final_answer_review(number: int, question: str, options: list[str], s
             f'<span>{escape(str(option))}<b>{escape(suffix)}</b></span></div>'
         )
     st.markdown(
-        f"""<div class="quiz-review-card {card_class}"><div class="quiz-review-head"><div class="quiz-review-title">Question {number:02d} | {escape(question)}</div><span class="quiz-review-status">{status}</span></div>{''.join(rows)}<div class="quiz-review-explanation"><b>Explanation:</b>{escape(explanation)}</div></div>""",
+        f"""<div class="quiz-review-card {card_class}"><div class="quiz-review-head"><div class="quiz-review-title">{t("Question")} {number:02d} | {escape(t(question))}</div><span class="quiz-review-status">{status}</span></div>{''.join(rows)}<div class="quiz-review-explanation"><b>{t("Explanation:")}</b>{escape(t(explanation))}</div></div>""",
         unsafe_allow_html=True,
     )
     st.caption(f'Related lesson: {lesson}')
@@ -1029,7 +1138,10 @@ def record_quiz_attempt(lesson: str, passed: bool) -> None:
 
 
 def nav_to(page: str) -> None:
-    st.session_state["main_nav"] = page
+    # The navigation radio owns "main_nav", so a direct write would fail once that
+    # widget exists. Stage the request and apply it at the top of the next run.
+    st.session_state["_nav_request"] = page
+    st.rerun()
 
 
 def reset_comprehensive_quiz() -> None:
@@ -1100,14 +1212,44 @@ def format_pct(value: float) -> str:
     return "—" if pd.isna(value) else f"{value:+.2f}%"
 
 
-def lesson_completion_button(lesson: str, key: str) -> None:
-    """Let learners mark a lesson complete without a separate reflection form."""
-    completed = set(st.session_state.get("completed_lessons", []))
-    already_done = lesson in completed
-    label = t('✓ Lesson completed') if already_done else t('Mark lesson complete')
-    if st.button(label, key=key, width="stretch", disabled=already_done,
-                 on_click=mark_complete, args=(lesson,)):
-        st.success(t('Lesson marked complete.'))
+LESSON_PAGE_NAMES = {
+    '01 Stock Market Basics': 'Stock Market Basics',
+    '02 Reading Stock Charts': 'Reading Stock Charts',
+    '02A Candlestick Patterns': 'Candlestick Patterns',
+    '02B Technical Indicators': 'Technical Indicators',
+    '03 How Orders Work': 'How Orders Work',
+    '04 Researching a Company': 'Researching a Company',
+    '05 Why Stock Prices Move': 'Why Stock Prices Move',
+    '06 Risk & Investor Protection': 'Risk & Investor Protection',
+}
+LESSON_NEXT_PAGE = {
+    '01 Stock Market Basics': '02 Reading Stock Charts',
+    '02 Reading Stock Charts': '02A Candlestick Patterns',
+    '02A Candlestick Patterns': '02B Technical Indicators',
+    '02B Technical Indicators': '03 How Orders Work',
+    '03 How Orders Work': '04 Researching a Company',
+    '04 Researching a Company': '05 Why Stock Prices Move',
+    '05 Why Stock Prices Move': '06 Risk & Investor Protection',
+    '06 Risk & Investor Protection': 'Portfolio Review',
+}
+
+
+def leave_lesson(page: str) -> None:
+    """Leaving a lesson marks it complete; there is no separate tick-box."""
+    lesson = LESSON_PAGE_NAMES.get(page)
+    if lesson:
+        mark_complete(lesson)
+
+
+def next_lesson_button(page: str, key: str) -> None:
+    """Move on to the next lesson, counting the current one as finished."""
+    target = LESSON_NEXT_PAGE.get(page)
+    if not target:
+        return
+    label = t('Go to portfolio review →') if target == 'Portfolio Review' else t('Next lesson →')
+    if st.button(label, key=key, width="stretch"):
+        leave_lesson(page)
+        nav_to(target)
 
 
 # ============================================================
@@ -1535,6 +1677,592 @@ def build_candle_pattern_figure(pattern: dict) -> go.Figure:
 
 
 # ============================================================
+# Virtual portfolio: $800,000, one fixed $100,000 decision per lesson
+# ============================================================
+# Rules kept deliberately simple so the lesson stays visible:
+#   * every decision uses a fixed stake of $100,000, or nothing at all;
+#   * one position per lesson, opened and closed on real historical prices;
+#   * settlement happens immediately, and the cash carries into the next lesson;
+#   * no fees, cash earns nothing, and shorting ignores borrow cost and margin calls.
+# Every entry/exit pair below is a real price taken from the historical record,
+# so the return is derived from data rather than typed in by hand.
+PORTFOLIO_START_CASH = 800_000.00
+PORTFOLIO_STAKE = 100_000.00
+PORTFOLIO_VERSION = 2
+PORTFOLIO_SESSION_KEY = "virtual_portfolio"
+
+INVEST_SCENARIOS: dict[str, dict] = {
+    'Stock Market Basics': {
+        'no': '01',
+        'headline': 'Monday 23 March 2020 — the S&P 500 has fallen a third in 23 sessions',
+        'window': 'Entry at the 23 Mar 2020 close · settled at the 31 Dec 2020 close',
+        'chart': {'ticker': 'SPY', 'decision': '2020-03-23', 'settle': '2020-12-31',
+                  'entry_date': '2020-03-23', 'entry_price': 222.95, 'exit_date': '2020-12-31', 'exit_price': 373.88},
+        'context': """It is March 2020 and COVID-19 has gone global. Italy, Spain and then most of Europe are in lockdown, US states are closing schools and shops, and airlines are cutting flights. By the close on Monday 23 March the S&P 500 had fallen 33.9% from its 19 February peak in 23 trading sessions — the fastest drop of that size on record. The index closed at 2,237, roughly a third below its February record. The VIX had traded above 80 within the month, circuit breakers had halted trading four times in March, and the 10-year Treasury yielded less than 1%.
+
+That Monday the Fed announced unlimited bond purchases, and Congress was close to a relief package worth roughly $2tn. No vaccine existed, and the news was about credit stress, unemployment claims and how long the shutdown would last.
+
+The case for owning risk was not obvious, but it was not empty either: policy support was arriving faster and larger than in 2008, the index was back near 2016 valuation levels, the companies inside it were still profitable, and a shutdown of months is a different thing from a shutdown of years.
+
+SPY, the S&P 500 ETF, closed at **222.95**. Exxon Mobil, the largest energy name in the index, closed at **31.45** after oil demand collapsed and the company borrowed to protect its dividend. West Texas crude was near $23.""",
+        'question': 'You can act at today\'s close and must hold whatever you choose until the end of 2020. What do you do?',
+        'options': [
+            {'label': 'Buy SPY — the S&P 500 ETF, 500 businesses in one ticker',
+             'ticker': 'SPY', 'direction': 'long', 'entry': 222.95, 'exit': 373.88,
+             'note': 'A basket of 500 companies: you buy the market, not a forecast about one business.'},
+            {'label': 'Buy XOM — Exxon Mobil, one integrated oil major',
+             'ticker': 'XOM', 'direction': 'long', 'entry': 31.45, 'exit': 41.22,
+             'note': 'A single energy name, with its own balance sheet and dividend policy.'},
+            {'label': 'Stay in cash and wait for clarity',
+             'ticker': 'Cash', 'direction': 'cash', 'entry': None, 'exit': None,
+             'note': 'No market exposure. Clarity tends to arrive after the price has already moved.'},
+        ],
+        'debrief': """**What happened:** SPY closed the year at 373.88, **+67.7%** from that Monday. XOM closed at 41.22, **+31.1%**.
+
+**Why the basket won:** the rebound was broad — stimulus, remote work, cheap money — while one oil major carried its own problems: demand collapse, oil futures briefly trading below zero in April, and new borrowing to protect the dividend.
+
+**Lesson link:** a share price quotes one unit, not the value or the risk of the business. Spreading capital across hundreds of companies removes company-specific risk that no chart reading can remove.""",
+    },
+    'Reading Stock Charts': {
+        'no': '02',
+        'headline': '2 February 2022 — a rebound into an earnings release',
+        'window': 'Entry at the 2 Feb 2022 close · settled at the 2 Mar 2022 close',
+        'chart': {'ticker': 'META', 'decision': '2022-02-02', 'settle': '2022-03-02',
+                  'entry_date': '2022-02-02', 'entry_price': 323.00, 'exit_date': '2022-03-02', 'exit_price': 208.11},
+        'context': """Meta closed at **323.00** today, up from a January low of 294.63 but still below both its 50-day (326.47) and 200-day (337.72) averages, and 15% under the September 2021 record close of 382.18. Volume was ordinary.
+
+The wider market was already shaky: the Nasdaq had fallen about 10% from its November high as the Fed prepared its first rate rise since 2018, and 10-year yields sat near 1.8%. Meta reports fourth-quarter results after the close. The market expects revenue near $33bn, daily active users close to 1.95bn, and a first-quarter guide that has to absorb Apple\'s ad-tracking change and heavier spending on the metaverse.""",
+        'question': 'The averages and the price disagree. You decide before the release: buy at today\'s close and hold, short it, or stay in cash?',
+        'options': [
+            {'label': 'Buy META at 323.00 and hold through the report',
+             'ticker': 'META', 'direction': 'long', 'entry': 323.00, 'exit': 208.11,
+             'note': 'You own the stock into an unknown set of numbers.'},
+            {'label': 'Short META at 323.00 — profit if the price falls',
+             'ticker': 'META', 'direction': 'short', 'entry': 323.00, 'exit': 208.11,
+             'note': 'You borrow the shares and buy them back later at whatever price the market prints.'},
+            {'label': 'Stay in cash through the event',
+             'ticker': 'Cash', 'direction': 'cash', 'entry': None, 'exit': None,
+             'note': 'You give up any upside and any downside, but you also refuse to hold a position through an unknown print.'},
+        ],
+        'debrief': """**What happened:** 323.00 → 208.11, **-35.6%** over 20 trading sessions, most of it inside a single gap-down candle.
+
+**What the chart could and could not say:** candles, gaps and volume describe what has already happened. A price below its averages while revenue still grows is not a forecast of the next report either.
+
+**Lesson link:** charts compress information about the past; event risk sits outside the chart. The report date and the position size matter as much as the pattern.""",
+    },
+    'Candlestick Patterns': {
+        'no': '02A',
+        'headline': '3 December 2018 — a close near the day high after a 20% fall',
+        'window': 'Entry at the 3 Dec 2018 close · settled at the 3 Jan 2019 close',
+        'chart': {'ticker': 'AAPL', 'decision': '2018-12-03', 'settle': '2019-01-03',
+                  'entry_date': '2018-12-03', 'entry_price': 184.82, 'exit_date': '2019-01-03', 'exit_price': 142.19},
+        'context': """Apple closed at **184.82** on 3 December 2018, 20% below its October record close of 232.07 and down 8% over the previous twenty sessions.
+
+Today's session opened at 184.46, traded as low as 181.21, then finished at 184.82, just under the day's high of 184.94. The day's range was 3.73 points, narrower than the 5.1-point average of the previous month.
+
+The news was not helping: reports said iPhone production had been cut, the trade war with China was escalating, and the Fed was still raising rates. Support from earlier in the year had already been broken. The next session is 4 December.""",
+        'question': 'Do you buy at this close, wait for a close above today\'s high of 184.94 before acting, or short a break below today\'s low?',
+        'options': [
+            {'label': 'Buy at 184.82 — act on today\'s session alone',
+             'ticker': 'AAPL', 'direction': 'long', 'entry': 184.82, 'exit': 142.19,
+             'note': 'The close landed near the day high after an early dip, so buyers absorbed the selling.'},
+            {'label': 'Wait for a close back above 184.94 before buying',
+             'ticker': 'Cash', 'direction': 'cash', 'entry': None, 'exit': None,
+             'note': 'No trade until the pattern is confirmed by the next session.'},
+            {'label': 'Short only if the next session closes below the low (181.21)',
+             'ticker': 'AAPL', 'direction': 'short', 'entry': 176.69, 'exit': 142.19,
+             'note': 'A failed bottom is itself information: you act on the breakdown, not on the shape.'},
+        ],
+        'debrief': """**What happened:** Apple closed at 142.19 on 3 January 2019, **-23.1%** from the hammer\'s close. Confirmation never arrived: the very next session closed at 176.69, below the candle\'s low, and on 2 January the company cut its revenue guidance. Acting on that breakdown instead earned **+19.5%**.
+
+**The honest reading:** the shape had every ingredient of a textbook hammer — long lower wick, tiny body, close near the high, a 20% decline behind it. What it lacked was context: iPhone estimates were being cut, the trade war was escalating, and the trend was down. Without confirmation it was a guess, and this one cost nearly a quarter of the stake.
+
+**Lesson link:** a candle describes who won one session. It is a hypothesis, not a verdict, and confirmation plus context are what separate a signal from a guess.""",
+    },
+    'Technical Indicators': {
+        'no': '02B',
+        'headline': '13 March 2023 — a golden cross in the middle of a banking panic',
+        'window': 'Entry at the 13 Mar 2023 close · settled at the 31 Jul 2023 close',
+        'chart': {'ticker': 'QQQ', 'decision': '2023-03-13', 'settle': '2023-07-31',
+                  'entry_date': '2023-03-13', 'entry_price': 290.69, 'exit_date': '2023-07-31', 'exit_price': 383.68},
+        'context': """QQQ closed at **290.69** on Monday 13 March 2023. Today the 50-day average (290.18) closed just above the 200-day (290.11) for the first time since the death cross of 1 March 2022. Price sits above both averages, but MACD is still marginally below its signal line, and RSI(14) reads about 45 — neither overbought nor washed out. Volume ran roughly 60% above its twenty-day average.
+
+The backdrop is a banking panic: Silicon Valley Bank failed on Friday 10 March, Signature Bank was closed by regulators over the weekend, and the Fed meets again on 22 March after raising rates by 4.5 points in a year. The index is 11.7% above its December low of 260.10 and 28% below the November 2021 record of 403.99.""",
+        'question': 'The averages have just crossed. Buy at today\'s close and hold to the end of July, short it, or wait for a pullback to the 50-day before buying?',
+        'options': [
+            {'label': 'Buy QQQ at 290.69 — the trend signal has turned',
+             'ticker': 'QQQ', 'direction': 'long', 'entry': 290.69, 'exit': 383.68,
+             'note': 'A fresh cross after a long downtrend, with price only just above both averages.'},
+            {'label': 'Short QQQ at 290.69 — the banking panic is not over',
+             'ticker': 'QQQ', 'direction': 'short', 'entry': 290.69, 'exit': 383.68,
+             'note': 'You bet that credit stress overwhelms the technical signal.'},
+            {'label': 'Wait for a pullback to the 50-day (about 290) before buying',
+             'ticker': 'Cash', 'direction': 'cash', 'entry': None, 'exit': None,
+             'note': 'No trade unless the price comes back to the average.'},
+        ],
+        'debrief': """**What happened:** 290.69 → 383.68 by 31 July, **+32.0%**. The pullback never came: between the signal and the end of July the lowest close was the signal day itself.
+
+**Why the same bullish alignment worked here:** the cross arrived after a 35.6% drawdown and twelve months of a downtrend, with RSI near 45 rather than 70 and price only 0.2% above its averages — early in a turn, not extended at the end of a run. The identical "bullish" picture in late 2021, at a record high after an eighteen-month rally with RSI near 70, preceded a 30% fall. The indicator described the same thing both times; what it was worth depended on where in the cycle it appeared.
+
+**Lesson link:** indicators describe trend and momentum, and a trend-following signal used early — with a stop below the averages — is exactly what the textbook says to do. They still do not predict; they describe, and the surrounding conditions decide how much that description is worth.""",
+    },
+    'How Orders Work': {
+        'no': '03',
+        'headline': '25 May 2023 — Nvidia\'s guidance lands after the close',
+        'window': 'Entry at the 25 May 2023 open · settled at the 30 Jun 2023 close',
+        'chart': {'ticker': 'NVDA', 'decision': '2023-05-24', 'settle': '2023-06-30',
+                  'entry_date': '2023-05-25', 'entry_price': 385.23, 'exit_date': '2023-06-30', 'exit_price': 423.02},
+        'context': """NVDA closed at **305.38** on 24 May 2023, already up more than 100% that year on optimism about AI chips. After the close it reported quarterly revenue of $7.19bn and guided the current quarter to about $11bn — roughly 50% above the $7.2bn consensus — with gross margin near 68%.
+
+You want to own the shares today. Pre-market quotes sit far above yesterday\'s close, but the official opening price is not yet known, and a fast market can move before your order reaches the book. The Fed had raised rates to 5.25% that month, and AI was the strongest theme in the market.""",
+        'question': 'Before the opening bell, how do you place the order?',
+        'options': [
+            {'label': 'Place a market order at the open — accept whatever price the market gives',
+             'ticker': 'NVDA', 'direction': 'long', 'entry': 385.23, 'exit': 423.02,
+             'note': 'You accept an unknown price in exchange for a high chance of a fill.'},
+            {'label': 'Place a limit order at yesterday\'s close (305.38) and wait for a fill',
+             'ticker': 'NVDA limit', 'direction': 'long', 'entry': 305.38, 'exit': 305.38,
+             'note': 'A limit order only fills if the market comes back to your price.'},
+            {'label': 'Stay in cash',
+             'ticker': 'Cash', 'direction': 'cash', 'entry': None, 'exit': None,
+             'note': 'No fill, no risk, no gain.'},
+        ],
+        'debrief': """**What happened:** the market order paid 26% more than the last printed price and still gained **+9.8%** by 30 June. The limit order never filled, so it earned nothing and missed the **+38.5%** move from 305.38 to 423.02.
+
+**Why the limit order lost:** once the news is public, yesterday\'s price is gone. A limit order protects you from paying up, and that protection is exactly what you pay with — you may not own the stock at all.
+
+**Lesson link:** order type is a trade-off between price certainty and fill certainty. Market orders accept price risk; limit orders accept execution risk. Neither is "safer" in the abstract.""",
+    },
+    'Researching a Company': {
+        'no': '04',
+        'headline': '10 August 2021 — Carvana: revenue doubling, cash flow negative',
+        'window': 'Entry at the 10 Aug 2021 close · settled at the 30 Jun 2022 close',
+        'chart': {'ticker': 'CVNA', 'decision': '2021-08-10', 'settle': '2022-06-30',
+                  'entry_date': '2021-08-10', 'entry_price': 370.10, 'exit_date': '2022-06-30', 'exit_price': 22.58},
+        'context': """Carvana closed at **370.10**, a market value above $60bn. It had just reported quarterly revenue of $3.3bn — roughly three times the year before — and was growing retail units faster than any other US used-car retailer.
+
+The backdrop was extraordinary: used-car prices were at record highs, money was still cheap, and the company was opening new markets every quarter. The same filings showed negative free cash flow, inventory financed with debt, and sale-leaseback and related-party arrangements with the dealership network run by its founding family. The shares traded near ten times trailing sales with negative earnings.""",
+        'question': 'Buy at today\'s close and hold to 30 June 2022, short it, or stay in cash?',
+        'options': [
+            {'label': 'Buy CVNA at 370.10',
+             'ticker': 'CVNA', 'direction': 'long', 'entry': 370.10, 'exit': 22.58,
+             'note': 'You buy the income statement story and accept the balance sheet.'},
+            {'label': 'Short CVNA at 370.10 — profit if the story breaks',
+             'ticker': 'CVNA', 'direction': 'short', 'entry': 370.10, 'exit': 22.58,
+             'note': 'You bet that growth financed by debt cannot survive higher rates.'},
+            {'label': 'Stay in cash until the cash flow turns positive',
+             'ticker': 'Cash', 'direction': 'cash', 'entry': None, 'exit': None,
+             'note': 'You wait for proof that growth converts into cash.'},
+        ],
+        'debrief': """**What happened:** 370.10 → 22.58 by 30 June 2022, **-93.9%**.
+
+**Where the warning was:** revenue growth is not cash. Inventory was funded with debt, loans and leases were sold to related parties, and the whole structure depended on used-car prices staying high and money staying cheap. When both turned, the equity was wiped out.
+
+**Lesson link:** read operating cash flow, debt maturities and who the counterparties are before the story becomes consensus. A rising revenue line can hide a business that is financing its own growth.""",
+    },
+    'Why Stock Prices Move': {
+        'no': '05',
+        'headline': '20 April 2022 — Netflix reports after the close',
+        'window': 'Entry at the 19 Apr 2022 close · settled at the 20 Apr 2022 close',
+        'chart': {'ticker': 'NFLX', 'decision': '2022-04-19', 'settle': '2022-04-20',
+                  'entry_date': '2022-04-19', 'entry_price': 348.61, 'exit_date': '2022-04-20', 'exit_price': 226.19},
+        'context': """On 19 April 2022 Netflix closed at **348.61**, roughly half its November 2021 high of 690. Three months earlier management had guided to about 2.5 million net subscriber additions for the first quarter, and consensus still expected growth.
+
+The setup was uncomfortable: the pandemic pull-forward was over, Disney+ and other services were taking share, and the shares had already de-rated twice — in January on that guidance, and again as the Fed began raising rates. The report lands after the close.""",
+        'question': 'You decide before the release: buy at 348.61 and hold through the print, short it, or stay in cash?',
+        'options': [
+            {'label': 'Buy NFLX at 348.61 and hold through the report',
+             'ticker': 'NFLX', 'direction': 'long', 'entry': 348.61, 'exit': 226.19,
+             'note': 'You own a business that is still growing revenue, into an unknown subscriber number.'},
+            {'label': 'Short NFLX at 348.61 — profit if the print disappoints',
+             'ticker': 'NFLX', 'direction': 'short', 'entry': 348.61, 'exit': 226.19,
+             'note': 'You borrow the shares and buy them back after the release.'},
+            {'label': 'Stay in cash through the print',
+             'ticker': 'Cash', 'direction': 'cash', 'entry': None, 'exit': None,
+             'note': 'You skip the event in both directions.'},
+        ],
+        'debrief': """**What happened:** 348.61 → 226.19 in one session, **-35.1%**, the worst day for the stock since 2004.
+
+**Nothing about the business changed that week** — revenue still grew. The *expectation* changed. The price already contained years of subscriber growth, so a small miss became a large re-pricing.
+
+**Lesson link:** prices move on the gap between what was priced in and what arrived. Being right about the company is not the same as being right about the stock.""",
+    },
+    'Risk & Investor Protection': {
+        'no': '06',
+        'headline': '27 January 2021 — GameStop closes 135% higher in one session',
+        'window': 'Entry at the 27 Jan 2021 close · settled at the 19 Feb 2021 close',
+        'chart': {'ticker': 'GME', 'decision': '2021-01-27', 'settle': '2021-02-19',
+                  'entry_date': '2021-01-27', 'entry_price': 347.51, 'exit_date': '2021-02-19', 'exit_price': 40.59},
+        'context': """GME closed at **347.51** today, up 135% in a single session and more than fivefold from Friday\'s close. Short interest exceeded the free float, so more shares had been sold short than existed, and the borrow was getting harder to find.
+
+The story had escaped finance. It was the top thread on r/wallstreetbets, Elon Musk had tweeted about it the night before, and posts talked about $1,000 a share. Two hedge funds had just put $2.75bn into the fund that was short the stock. Clearing houses raise margin requirements when volatility jumps like this, and your broker is the one that has to post the collateral.
+
+You can buy at today\'s close and would hold to 19 February.""",
+        'question': 'Do you buy at today\'s close, short it, or stay in cash?',
+        'options': [
+            {'label': 'Buy GME at 347.51',
+             'ticker': 'GME', 'direction': 'long', 'entry': 347.51, 'exit': 40.59,
+             'note': 'A position sized on conviction borrowed from other people.'},
+            {'label': 'Short GME at 347.51 — the squeeze has to end',
+             'ticker': 'GME', 'direction': 'short', 'entry': 347.51, 'exit': 40.59,
+             'note': 'You bet against the crowd while the borrow is scarce and expensive.'},
+            {'label': 'Stay in cash and watch',
+             'ticker': 'Cash', 'direction': 'cash', 'entry': None, 'exit': None,
+             'note': 'No exposure to a price set by a crowd and a short squeeze.'},
+        ],
+        'debrief': """**What happened:** 347.51 → 40.59 by 19 February, **-88.3%**, with a -44% session in the middle and brokers restricting buys exactly when holders needed to sell.
+
+**The warning signs:** a story instead of a business, mechanics (short interest, leverage, halted buying) instead of fundamentals, urgency, and a crowd that treats disagreement as betrayal.
+
+**Lesson link:** risk is not only "the price might fall". It is also the rules changing while you hold, liquidity disappearing, and your own conviction being borrowed from someone else\'s feed.""",
+    },
+}
+
+
+def _portfolio_slug(lesson_key: str) -> str:
+    """Stable widget key, independent of the display language."""
+    return "".join(ch if ch.isalnum() else "_" for ch in lesson_key.lower())
+
+
+def _ensure_portfolio() -> dict:
+    """Create the running portfolio once per browser session."""
+    state = st.session_state.get(PORTFOLIO_SESSION_KEY)
+    fresh = {"cash": PORTFOLIO_START_CASH, "decisions": {}, "version": PORTFOLIO_VERSION}
+    if not isinstance(state, dict) or state.get("version") != PORTFOLIO_VERSION:
+        st.session_state[PORTFOLIO_SESSION_KEY] = fresh
+        state = fresh
+    if not isinstance(state.get("decisions"), dict):
+        state["decisions"] = {}
+    return state
+
+
+def _reset_portfolio() -> None:
+    """Clear the capital and every widget that remembers a settled decision."""
+    st.session_state[PORTFOLIO_SESSION_KEY] = {"cash": PORTFOLIO_START_CASH, "decisions": {},
+                                              "version": PORTFOLIO_VERSION}
+    for lesson_key in INVEST_SCENARIOS:
+        slug = _portfolio_slug(lesson_key)
+        st.session_state.pop(f"pf_choice_{slug}", None)
+        st.session_state.pop(f"pf_share_{slug}", None)
+    st.session_state.pop("pf_reset_confirm", None)
+
+
+def scenario_return_pct(option: dict) -> float:
+    """Holding-period return of one option, derived from its two real prices."""
+    entry, exit_price = option.get("entry"), option.get("exit")
+    if not entry or not exit_price:
+        return 0.0
+    change = float(exit_price) / float(entry) - 1.0
+    return -change if option.get("direction") == "short" else change
+
+
+def _signed_money(value: float) -> str:
+    sign = "-" if value < 0 else ""
+    return f"{sign}${abs(value):,.2f}"
+
+
+def _settle_investment(lesson_key: str, option_index: int) -> None:
+    """Book one decision: the fixed stake goes in, and settles at the exit price."""
+    scenario = INVEST_SCENARIOS[lesson_key]
+    option = scenario["options"][option_index]
+    state = _ensure_portfolio()
+    invested = 0.0 if option.get("direction") == "cash" else round(min(PORTFOLIO_STAKE, state["cash"]), 2)
+    ret = scenario_return_pct(option)
+    pnl = round(invested * ret, 2)
+    state["cash"] = round(state["cash"] + pnl, 2)
+    state["decisions"][lesson_key] = {
+        "lesson": lesson_key,
+        "no": scenario["no"],
+        "headline": scenario["headline"],
+        "option_label": option["label"],
+        "ticker": option.get("ticker", ""),
+        "entry": option.get("entry"),
+        "exit": option.get("exit"),
+        "return_pct": ret,
+        "direction": option.get("direction", "long"),
+        "invested": invested,
+        "pnl": pnl,
+        "equity": state["cash"],
+        "order": len(state["decisions"]) + 1,
+    }
+
+
+def portfolio_bar() -> None:
+    """A one-line header strip so the running balance is always visible."""
+    state = _ensure_portfolio()
+    change = state["cash"] - PORTFOLIO_START_CASH
+    pct = change / PORTFOLIO_START_CASH
+    settled = len(state["decisions"])
+    st.markdown(
+        f'<div class="callout">💵 <strong>{t("Virtual portfolio")}</strong> · '
+        f'{t("Cash left")}: <strong>{format_money(state["cash"])}</strong> · '
+        f'{t("Total return")}: <strong>{pct:+.1%}</strong> ({_signed_money(change)}) · '
+        f'{t("Decisions settled")}: <strong>{settled}/{len(INVEST_SCENARIOS)}</strong></div>',
+        unsafe_allow_html=True,
+    )
+
+
+_SINA_SYMBOL_ALIASES = {"META": "FB"}  # Sina still files Meta history under its old symbol
+
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def scenario_history(ticker: str, decision: str, settle: str) -> pd.DataFrame:
+    """Daily OHLC from the run-up to the decision through shortly after settlement."""
+    cols = ["date", "ticker", "open", "high", "low", "close", "volume"]
+    window_start = pd.Timestamp(decision) - pd.Timedelta(170, "D")
+    window_end = pd.Timestamp(settle) + pd.Timedelta(14, "D")
+    for loader in (
+        lambda: load_prices_akshare((_SINA_SYMBOL_ALIASES.get(ticker, ticker),), "max"),
+        lambda: load_prices((ticker,), "max"),
+    ):
+        try:
+            panel = loader()
+        except Exception:
+            panel = pd.DataFrame()
+        if panel is None or panel.empty:
+            continue
+        one = panel.sort_values("date")
+        one = one.loc[(one["date"] >= window_start) & (one["date"] <= window_end)]
+        if not one.empty:
+            return one[cols].reset_index(drop=True)
+    return pd.DataFrame(columns=cols)
+
+
+def scenario_chart(frame: pd.DataFrame, ticker: str, decision_day: pd.Timestamp,
+                   settle_day: pd.Timestamp | None = None, height: int = 300,
+                   marks: list[tuple[pd.Timestamp, float]] | None = None) -> None:
+    """Compact candlestick block used inside the decision cards."""
+    fig = go.Figure(go.Candlestick(
+        x=frame["date"], open=frame["open"], high=frame["high"], low=frame["low"], close=frame["close"], name=ticker,
+        increasing_line_color="#059669", decreasing_line_color="#ef4444",
+        increasing_fillcolor="#059669", decreasing_fillcolor="#ef4444",
+    ))
+    fig.add_vline(x=decision_day, line_width=1.2, line_dash="dot", line_color="#8ea5bf",
+                  annotation_text=t("Decision date"), annotation_position="top left")
+    if settle_day is not None:
+        fig.add_vline(x=settle_day, line_width=1.2, line_dash="dot", line_color="#cbd5e1")
+    if marks:
+        fig.add_trace(go.Scatter(
+            x=[day for day, _ in marks], y=[price for _, price in marks],
+            mode="markers", marker=dict(size=10, color="#111827", symbol="diamond"),
+            name=t("Entry and settlement"),
+            hovertemplate="%{x|%d %b %Y}<br>$%{y:,.2f}<extra></extra>",
+        ))
+    fig.update_layout(xaxis_title=None, yaxis_title=t("Price (USD)"), xaxis_rangeslider_visible=False,
+                      hovermode="x unified", showlegend=False)
+    style_fig(fig, height)
+    fig.update_layout(margin=dict(l=30, r=14, t=26, b=28))
+    st.plotly_chart(fig, width="stretch")
+
+
+def investment_scenario_card(lesson_key: str) -> None:
+    """Render the dated market decision attached to one lesson."""
+    scenario = INVEST_SCENARIOS.get(lesson_key)
+    if scenario is None:
+        return
+
+    state = _ensure_portfolio()
+    settled = state["decisions"].get(lesson_key)
+    slug = _portfolio_slug(lesson_key)
+    chart = scenario.get("chart") or {}
+
+    st.write("")
+    section_heading(
+        "PUT IT TO WORK",
+        f'{scenario["no"]} · {t("One decision, settled with real prices")}',
+        t(scenario["window"]),
+    )
+
+    with st.container(border=True):
+        st.markdown(f'**{t("The event")}:** {t(scenario["headline"])}')
+        st.markdown(escape_markdown_dollars(t(scenario["context"])))
+        st.caption(t("Prices above are real historical closes. This is virtual money and a teaching exercise."))
+
+        history = pd.DataFrame()
+        if chart:
+            history = scenario_history(chart["ticker"], chart["decision"], chart["settle"])
+            decision_day = pd.Timestamp(chart["decision"])
+            before = history.loc[history["date"] <= decision_day].tail(120)
+            if before.empty:
+                st.caption(t("The candles for this event could not be loaded right now; the decision still works."))
+            else:
+                content_heading(f'{chart["ticker"]} · {t("Price into the decision")}')
+                st.caption(t("Candles stop at the decision date. Anything after that stays hidden until you settle."))
+                scenario_chart(before, chart["ticker"], decision_day, None, height=290)
+
+        if settled:
+            side_label = {"short": t("Short"), "cash": t("Cash")}.get(settled.get("direction"), t("Long"))
+            st.markdown(escape_markdown_dollars(
+                f'**{t("Your decision")}:** {t(settled["option_label"])} · '
+                f'{side_label} · {format_money(settled["invested"])} {t("stake")}'
+            ))
+            row = st.columns(4)
+            row[0].metric(t("Invested"), format_money(settled["invested"]))
+            row[1].metric(
+                t("Holding-period return"),
+                f'{settled["return_pct"] * 100:+.1f}%',
+                _signed_money(settled["pnl"]),
+            )
+            row[2].metric(t("Profit / loss"), _signed_money(settled["pnl"]))
+            row[3].metric(t("Capital after settlement"), format_money(settled["equity"]))
+            if settled["entry"] and settled["exit"]:
+                st.caption(
+                    f'{settled["ticker"]}: {settled["entry"]:,.2f} → {settled["exit"]:,.2f} · '
+                    f'{t("entry and settlement prices are real historical prices")}'
+                )
+            if chart and not history.empty:
+                after = history.loc[history["date"] >= pd.Timestamp(chart["decision"])]
+                if not after.empty:
+                    content_heading(f'{chart["ticker"]} · {t("What the price did after the decision")}')
+                    st.caption(t("Candles from the decision date to the settlement date, plus a few sessions of context."))
+                    primary = (settled["ticker"] == chart["ticker"]
+                               and settled["entry"] == chart.get("entry_price")
+                               and settled["exit"] == chart.get("exit_price"))
+                    marks = None
+                    if primary:
+                        marks = [(pd.Timestamp(chart["entry_date"]), float(chart["entry_price"])),
+                                 (pd.Timestamp(chart["exit_date"]), float(chart["exit_price"]))]
+                    scenario_chart(after, chart["ticker"], pd.Timestamp(chart["decision"]),
+                                   pd.Timestamp(chart["settle"]), height=310, marks=marks)
+            st.markdown(escape_markdown_dollars(t(scenario["debrief"])))
+            st.caption(t("Settled decisions are final for this run. Reset the whole portfolio on the Portfolio Review page."))
+        else:
+            st.markdown(f'**{t("Your call")}:** {t(scenario["question"])}')
+            st.caption(escape_markdown_dollars(
+                f'{t("Cash available")}: {format_money(state["cash"])} · '
+                f'{t("each decision risks a fixed $100,000 stake, or nothing at all")}'
+            ))
+            with st.form(f"pf_form_{slug}", border=False):
+                choice = st.radio(
+                    t("Your decision"),
+                    list(range(len(scenario["options"]))),
+                    index=None,
+                    format_func=lambda i, opts=scenario["options"]: t(opts[i]["label"]),
+                    key=f"pf_choice_{slug}",
+                )
+                submitted = st.form_submit_button(t("Lock it in and settle now"))
+
+            st.caption(t("Short options are settled like a simple inverse position: no borrow fee, no margin call, and losses can exceed the stake in real trading."))
+
+            if submitted:
+                if choice is None:
+                    st.warning(t("Choose one of the options first."))
+                else:
+                    _settle_investment(lesson_key, choice)
+                    st.rerun()
+
+
+def portfolio_review_page() -> None:
+    """Summary of every settled decision, with an equity curve and a reset."""
+    state = _ensure_portfolio()
+    rows = sorted(state["decisions"].values(), key=lambda d: d["order"])
+    cash = state["cash"]
+    change = cash - PORTFOLIO_START_CASH
+    pct = change / PORTFOLIO_START_CASH
+
+    hero(
+        'Portfolio Review | Where the $800,000 Ended Up',
+        'Eight lessons, eight dated decisions from real market history, each risking the same $100,000. Nothing here is real money — it is a way to feel what a fixed stake and a missed expectation actually cost.',
+        "PORTFOLIO · VIRTUAL CAPITAL",
+    )
+
+    head = st.columns(4)
+    head[0].metric(t("Starting capital"), format_money(PORTFOLIO_START_CASH))
+    head[1].metric(t("Cash now"), format_money(cash))
+    head[2].metric(t("Total return"), f"{pct:+.1%}", _signed_money(change))
+    head[3].metric(t("Decisions settled"), f'{len(rows)}/{len(INVEST_SCENARIOS)}')
+
+    if not rows:
+        st.write("")
+        with st.container(border=True):
+            info_card(
+                "💵",
+                t('Nothing settled yet'),
+                t('Start with Lesson 01. At the end of every lesson you stake a fixed $100,000 on one dated market event — long, short, or cash — and it settles on the spot.'),
+            )
+            st.button(t('Open Lesson 01 →'), key="pf_go_lesson_01", on_click=nav_to, args=('01 Stock Market Basics',))
+        st.caption(t('Rules: one fixed $100,000 stake per lesson, real historical prices, no fees, cash earns nothing.'))
+        return
+
+    st.write("")
+    section_heading("EQUITY CURVE", t('How the balance moved, decision by decision'), t('Each point is the capital after that lesson settled.'))
+    labels = [t("Start")] + [f'{r["no"]} · {t(r["lesson"])}' for r in rows]
+    values = [PORTFOLIO_START_CASH] + [r["equity"] for r in rows]
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(
+        x=labels, y=values, mode="lines+markers",
+        line=dict(color="#059669", width=2.4),
+        marker=dict(size=8, color="#059669"),
+        name=t('Virtual capital'),
+        hovertemplate="%{x}<br>$%{y:,.0f}<extra></extra>",
+    ))
+    fig.add_hline(y=PORTFOLIO_START_CASH, line_dash="dot", line_color="#8ea5bf",
+                  annotation_text=t('Break-even'), annotation_position="bottom right")
+    fig.update_layout(title=dict(text=t('Capital after each settlement'), x=0.02, xanchor="left"),
+                      yaxis_title=t('USD'), showlegend=False)
+    style_fig(fig, 380)
+    fig.update_yaxes(tickprefix="$", tickformat=",")
+    st.plotly_chart(fig, width="stretch")
+
+    st.write("")
+    section_heading("TRACK RECORD", t('Every decision you made'))
+    table = pd.DataFrame([
+        {
+            t('Lesson'): f'{r["no"]} {t(r["lesson"])}',
+            t('Event'): t(r["headline"]),
+            t('Decision'): t(r["option_label"]),
+            t('Side'): {"short": t("Short"), "cash": t("Cash")}.get(r.get("direction"), t("Long")),
+            t('Stake'): r["invested"],
+            t('Return'): r["return_pct"],
+            t('Profit / loss'): r["pnl"],
+            t('Capital after'): r["equity"],
+        }
+        for r in rows
+    ])
+    st.dataframe(
+        table,
+        width="stretch",
+        hide_index=True,
+        column_config={
+            t('Stake'): st.column_config.NumberColumn(format="$%d"),
+            t('Profit / loss'): st.column_config.NumberColumn(format="$%d"),
+            t('Capital after'): st.column_config.NumberColumn(format="$%d"),
+            t('Return'): st.column_config.NumberColumn(format="%.1f%%"),
+        },
+    )
+    st.download_button(
+        t('Download portfolio CSV'),
+        table.to_csv(index=False).encode("utf-8-sig"),
+        file_name="virtual_portfolio.csv",
+        mime="text/csv",
+    )
+
+    best = max(rows, key=lambda d: d["return_pct"])
+    worst = min(rows, key=lambda d: d["return_pct"])
+    perfect = PORTFOLIO_START_CASH + sum(
+        PORTFOLIO_STAKE * max(scenario_return_pct(o) for o in scenario["options"])
+        for scenario in INVEST_SCENARIOS.values()
+    )
+
+    st.write("")
+    section_heading("BENCHMARKS", t('What the same money could have done'))
+    ref = st.columns(3)
+    ref[0].metric(t("All cash, no decisions"), format_money(PORTFOLIO_START_CASH), "0.0%")
+    ref[1].metric(t("Your run"), format_money(cash), f"{pct:+.1%}")
+    ref[2].metric(t("Best option every lesson (hypothetical)"), format_money(perfect), f'{perfect / PORTFOLIO_START_CASH - 1:+.1%}')
+    st.caption(t('The third figure is an upper bound, not a target: it assumes the full $100,000 stake in the best option every lesson, with no fees and perfect hindsight.'))
+    st.caption(f'{t("Best decision")}: {best["no"]} {t(best["lesson"])} ({best["return_pct"] * 100:+.1f}%) · '
+               f'{t("Worst decision")}: {worst["no"]} {t(worst["lesson"])} ({worst["return_pct"] * 100:+.1f}%)')
+
+    st.write("")
+    with st.expander(t('Reset the portfolio')):
+        st.caption(t('This clears every settled decision and returns the balance to $800,000.'))
+        confirm = st.checkbox(t('I understand this clears the whole run'), key="pf_reset_confirm")
+        if st.button(t('Reset to $800,000'), key="pf_reset_button", disabled=not confirm):
+            _reset_portfolio()
+            st.rerun()
+
+# ============================================================
 # Sidebar navigation
 # ============================================================
 if "completed_lessons" not in st.session_state:
@@ -1550,6 +2278,11 @@ if st.session_state.get("main_nav") in {'06 Returns and Risk', '07 Asset Allocat
 if st.session_state.get("main_nav") in {'07 Risk & Investor Protection', '08 Risk & Investor Protection'}:
     st.session_state["main_nav"] = '06 Risk & Investor Protection'
 
+# Apply a staged navigation request before the radio widget is created.
+_requested_page = st.session_state.pop("_nav_request", None)
+if _requested_page:
+    st.session_state["main_nav"] = _requested_page
+
 PAGES = [
     'Learning Home',
     '01 Stock Market Basics',
@@ -1560,6 +2293,7 @@ PAGES = [
     '04 Researching a Company',
     '05 Why Stock Prices Move',
     '06 Risk & Investor Protection',
+    'Portfolio Review',
     'Final Quiz',
     'Data & Methods',
 ]
@@ -1571,6 +2305,8 @@ if _EMBEDDED:
     st.session_state.setdefault("_scroll_sequence", 0)
     if _page_changed:
         st.session_state["_scroll_sequence"] += 1
+        if _previous_page in LESSON_PAGE_NAMES:
+            leave_lesson(_previous_page)
     st.session_state["_last_main_nav_for_scroll"] = chosen_page
 elif not st.session_state["main_sidebar_collapsed"]:
     with st.sidebar:
@@ -1594,21 +2330,19 @@ elif not st.session_state["main_sidebar_collapsed"]:
             st.session_state["_scroll_sequence"] = 0
         if _page_changed:
             st.session_state["_scroll_sequence"] += 1
+            if _previous_page in LESSON_PAGE_NAMES:
+                leave_lesson(_previous_page)
         st.session_state["_last_main_nav_for_scroll"] = chosen_page
         st.markdown("---")
         completed = set(st.session_state["completed_lessons"])
         progress = len(completed.intersection(set(LESSON_GUIDE.keys()))) / len(LESSON_GUIDE)
         st.caption(t('Course progress'))
         st.progress(progress, text=t('Completed {pct}%', pct=round(progress * 100)))
-        quiz_stats = st.session_state.get("quiz_attempts", {})
-        mastered_count = sum(bool(quiz_stats.get(name, {}).get("passed")) for name in LESSON_GUIDE)
-        st.caption(t('Knowledge checks passed at least once'))
-        st.progress(mastered_count / len(LESSON_GUIDE), text=t('{n}/{total} lessons passed', n=mastered_count, total=len(LESSON_GUIDE)))
         st.markdown("---")
         if not _EMBEDDED:
             render_language_toggle()
         st.caption(t('Data sources'))
-        st.caption(t('Yahoo Finance / yfinance (prototype)'))
+        st.caption(t('Yahoo Finance via yfinance; Sina US quotes via akshare when Yahoo is unreachable.'))
         st.caption(t('Choose a history window on each chart page.'))
         st.caption(t('For learning; not investment advice.'))
 else:
@@ -1645,6 +2379,10 @@ else:
 # contents have been written, which avoids running before Streamlit's DOM exists.
 st.markdown('<div id="stockscope-main-top" style="height:1px;scroll-margin-top:0" aria-hidden="true"></div>', unsafe_allow_html=True)
 
+# Persistent virtual-portfolio strip; the review page prints its own header instead.
+if chosen_page != 'Portfolio Review':
+    portfolio_bar()
+
 # ============================================================
 # Home
 # ============================================================
@@ -1660,8 +2398,6 @@ if chosen_page == 'Learning Home':
             info_card(icon, title, body)
     st.write("")
     completed = set(st.session_state["completed_lessons"])
-    mastered = sum(bool(st.session_state.get("quiz_attempts", {}).get(name, {}).get("passed")) for name in LESSON_GUIDE)
-    st.caption(t('Knowledge checks: {mastered}/{total} lessons passed at least once. You can retry. Passing a check and marking a lesson complete are separate actions.', mastered=mastered, total=len(LESSON_GUIDE)))
 
     st.write("")
     section_heading("REAL-WORLD CHALLENGE", 'Historical Market Challenge', 'Read real historical prices, make your own judgement, then reveal what happened. This exercise does not show that indicators can reliably predict prices.')
@@ -1717,13 +2453,13 @@ if chosen_page == 'Learning Home':
                     with chart_col:
                         st.plotly_chart(fig, width="stretch", key="home_scenario_01_continuous_chart", config={"displaylogo": False})
                         st.caption(
-                            f"Historical sample: {signal_case['ticker']}({TICKERS.get(signal_case['ticker'], signal_case['ticker'])}) | Data cutoff: 2026-10-06. After submission, the following 20 trading days appear to the right. Source: Yahoo Finance adjusted daily data."
+                            t("Historical sample: {ticker}({name}) | Data cutoff: {cutoff}. After submission, the following 20 trading days appear to the right. Source: Yahoo Finance adjusted daily data.", ticker=signal_case["ticker"], name=TICKERS.get(signal_case["ticker"], signal_case["ticker"]), cutoff="2026-10-06")
                         )
                     with answer_col:
                         with st.container(border=True):
                             content_heading("Your judgement", level="h3")
                             st.markdown(
-                                f'Study the prices through **{signal_date:%Y-%m-%d}** on the left. Consider prices relative to the averages, volume, and both MACD lines and the histogram.'
+                                t('Study the prices through **{date}** on the left. Consider prices relative to the averages, volume, and both MACD lines and the histogram.', date=f"{signal_date:%Y-%m-%d}")
                             )
                             st.markdown(f"**{t('Question: Compared with the signal day\'s close, where will the close be 20 trading days later?')}**")
                             st.caption(t('Classification: above +1% = rise; below −1% = fall; −1% to +1% = little change.'))
@@ -1762,11 +2498,19 @@ if chosen_page == 'Learning Home':
                         st.rerun()
 
                 st.markdown(
-                    '<div class="scenario-source">See Data & Methods for sources and definitions. The sample cutoff is 2026-10-06. This is a historical learning exercise, not a prediction or investment recommendation.</div>',
+                    t('<div class="scenario-source">See Data & Methods for sources and definitions. The sample cutoff is {cutoff}. This is a historical learning exercise, not a prediction or investment recommendation.</div>', cutoff="2026-10-06"),
                     unsafe_allow_html=True,
                 )
 
     st.write("")
+    st.write("")
+    section_heading("THE $800,000 CHALLENGE", t('Run a virtual portfolio through eight real market events'),
+                   t('Every lesson ends with one dated decision taken from market history. Commit part of your cash, settle instantly, and carry the balance into the next lesson.'))
+    with st.container(key="home_portfolio_entry"):
+        info_card("💵", escape_markdown_dollars(t('Start with $800,000, $100,000 at risk per lesson')),
+                  t('No fees, no slippage. Every lesson you may stake $100,000 long, $100,000 short, or nothing. The point is not the score; it is feeling what a fixed stake and a missed expectation cost.'))
+        st.button(t('Open the portfolio →'), key="home_open_portfolio", width="stretch", on_click=nav_to, args=('Portfolio Review',))
+
     section_heading("YOUR LEARNING PATH", t('A beginner path of {n} learning units', n=len(LESSON_GUIDE)), 'Each lesson includes concepts, examples, exploration or practice. Study in order or revisit any topic.')
     cards_data = [
         ("01", "📘", 'Stock Market Basics', 'Stocks, bonds, indices, ETFs, exchanges and market capitalization.', 'Core concepts', '01 Stock Market Basics'),
@@ -1791,7 +2535,7 @@ if chosen_page == 'Learning Home':
                     st.button(t('Open lesson →'), key=f"home_{d[0]}", width="stretch", on_click=nav_to, args=(d[5],))
 
     st.write("")
-    section_heading("TOOLS FOR LEARNING", 'Quizzes and data tools', 'Review the course in the final quiz or download cleaned historical data for study.')
+    section_heading("TOOLS FOR LEARNING", 'Final quiz and data tools', 'Check yourself once at the end of the course, or download cleaned historical data for study.')
     quick_a, quick_b = st.columns(2)
     with quick_a:
         with st.container(key="home_tool_quiz"):
@@ -1811,7 +2555,7 @@ if chosen_page == 'Learning Home':
         info_card("📉", 'Consider returns and risk together', 'Past gains do not guarantee future gains. Check variability, drawdowns and the time window.')
     with c3:
         info_card("🔎", 'Data needs context', 'Charts describe what happened; a line alone rarely proves why.')
-    st.markdown('<div class="callout">Learning goal: ask better questions instead of memorising a supposedly guaranteed signal.</div>', unsafe_allow_html=True)
+    st.markdown(t('<div class="callout">Learning goal: ask better questions instead of memorising a supposedly guaranteed signal.</div>'), unsafe_allow_html=True)
 
 
 
@@ -1878,13 +2622,13 @@ Returns and risks depend on the business, finances, competition, expectations an
             ownership_pct = int(held_shares) / outstanding_shares * 100
             result_a, result_b, result_c = st.columns(3)
             with result_a:
-                st.markdown(escape_markdown_dollars(f'**Assumed market capitalization**\n\n## ${market_cap:,.0f}'))
+                st.markdown(escape_markdown_dollars(f'**{t("Assumed market capitalization")}**\n\n## ${market_cap:,.0f}'))
                 st.caption(t('Share price × shares outstanding'))
             with result_b:
-                st.markdown(escape_markdown_dollars(f'**Market value of this holding**\n\n## ${holding_value:,.2f}'))
+                st.markdown(escape_markdown_dollars(f'**{t("Market value of this holding")}**\n\n## ${holding_value:,.2f}'))
                 st.caption(t('Assumed current price × shares held'))
             with result_c:
-                st.markdown(f'**Ownership percentage**\n\n## {ownership_pct:.6f}%')
+                st.markdown(f'**{t("Ownership percentage")}**\n\n## {ownership_pct:.6f}%')
                 st.caption(t('Shares held ÷ shares outstanding'))
             st.caption(t('This is a simplified learning calculation. Check share-count definitions in real data. Market capitalization is equity market value, not book assets, cash or enterprise value.'))
 
@@ -2020,20 +2764,8 @@ Orders, company news, industries, interest rates, the economy, sentiment and liq
     st.dataframe(glossary.rename(columns=lambda c: t(c)).map(lambda x: t(x) if isinstance(x, str) else x), width="stretch", hide_index=True)
 
     st.write("")
-    section_heading("QUICK CHECK", 'Check your understanding')
-    answer = st.radio(
-        t('Company A trades at $20 a share and B at $200. Can this alone tell us which company is more expensive?'),
-        ["Yes: B's higher share price means it is more expensive.", 'No: we also need share count, market cap, earnings and other information.', 'Yes: a higher share price always means higher risk.'],
-        key="basics_quiz", format_func=t,
-    )
-    if st.button(t('Submit answer'), key="basics_submit"):
-        if answer.startswith('No'):
-            record_quiz_attempt('Stock Market Basics', True)
-            st.success(t('Correct. A share price is a unit price. Valuation also needs share count, market cap, earnings, growth expectations and risk.'))
-        else:
-            record_quiz_attempt('Stock Market Basics', False)
-            st.error(t('Think again: share counts can differ greatly. Unit price alone cannot compare total market capitalization or valuation. Review the explanation and retry.'))
-    lesson_completion_button('Stock Market Basics', "finish_basics")
+    investment_scenario_card('Stock Market Basics')
+    next_lesson_button('01 Stock Market Basics', "finish_basics")
 
 
 # ============================================================
@@ -2049,7 +2781,7 @@ elif chosen_page == '02 Reading Stock Charts':
         if st.session_state.get(chart_period_key) == "5y" or st.session_state.get("chart_period") == "5y":
             st.session_state[chart_period_key] = "3mo"
         lesson_period = st.selectbox(t('History window'), ["1mo", "3mo", "6mo", "1y"], index=1, format_func=lambda x: t(PERIODS[x]), key=chart_period_key)
-        st.markdown('<div class="callout">Start with three months. Hover over candles and inspect the OHLC values one by one.</div>', unsafe_allow_html=True)
+        st.markdown(t('<div class="callout">Start with three months. Hover over candles and inspect the OHLC values one by one.</div>'), unsafe_allow_html=True)
         content_heading('Five chart essentials')
         st.markdown(t("""**Open:** price at the start of the bar.
 
@@ -2073,7 +2805,7 @@ elif chosen_page == '02 Reading Stock Charts':
             k2.metric('Vs previous trading day', format_pct(daily_change))
             k3.metric('Latest daily volume', f"{latest['volume']:,.0f}" if pd.notna(latest["volume"]) else "—")
 
-            content_heading(f'{symbol} · daily candles')
+            content_heading(t('{symbol} · daily candles', symbol=symbol))
             candle = go.Figure(data=[go.Candlestick(
                 x=one["date"], open=one["open"], high=one["high"], low=one["low"], close=one["close"], name=symbol,
                 increasing_line_color="#059669", decreasing_line_color="#ef4444",
@@ -2108,15 +2840,6 @@ elif chosen_page == '02 Reading Stock Charts':
             st.dataframe(show.sort_values('Date', ascending=False), width="stretch", hide_index=True)
             st.download_button(t('Download stock data CSV'), show.to_csv(index=False).encode("utf-8-sig"), file_name=f"{symbol}_OHLCV.csv", mime="text/csv")
 
-        section_heading("QUICK CHECK", 'What can this chart tell you?')
-        pick = st.radio(t("A day's volume rises sharply. What is the most careful interpretation?"), ['The price must rise tomorrow.', 'Trading is busier; direction needs other evidence.', 'Company profit has definitely increased.'], key="volume_quiz", format_func=t)
-        if st.button(t('Check understanding'), key="volume_submit"):
-            if pick.startswith('Trading'):
-                record_quiz_attempt('Reading Stock Charts', True)
-                st.success(t('Correct. Volume describes activity, not a standalone forecast. Write down one observation from the chart.'))
-            else:
-                record_quiz_attempt('Reading Stock Charts', False)
-                st.error(t('Volume does not guarantee direction or prove a change in company earnings. Review and retry.'))
         with st.expander(t('More: timeframes, adjusted prices and common mistakes')):
             st.markdown(t("""**Timeframes:** minute candles show short-term detail; daily candles summarise trading days; weekly/monthly candles show longer periods. Noise and detail vary with the interval.
 
@@ -2126,7 +2849,8 @@ elif chosen_page == '02 Reading Stock Charts':
 
 **Limits:** candles and volume describe past activity. Explaining causes also requires events, fundamentals and market context."""))
 
-        lesson_completion_button('Reading Stock Charts', "finish_chart")
+    investment_scenario_card('Reading Stock Charts')
+    next_lesson_button('02 Reading Stock Charts', "finish_chart")
 
 
 # ============================================================
@@ -2160,7 +2884,7 @@ elif chosen_page == '02A Candlestick Patterns':
         # their current reading position. Auto-scroll is reserved for main navigation.
         chosen_pattern = next(pattern for pattern in candidates if pattern["name"] == chosen_pattern_name)
         st.markdown(
-            f"""<div class="lesson-card"><div class="lesson-top"><div class="lesson-icon">🕯️</div><div class="lesson-no">{len(chosen_pattern['bars'])} candles</div></div><div class="lesson-title">{escape(t(chosen_pattern['name']))}</div><div class="lesson-text">{escape(t(chosen_pattern['structure']))}</div><div style="margin-top:.8rem"><span class="tag">{escape(t('Traditional interpretation'))}: {escape(t(chosen_pattern['bias']))}</span></div></div>""",
+            f"""<div class="lesson-card"><div class="lesson-top"><div class="lesson-icon">🕯️</div><div class="lesson-no">{t('{n} candles', n=len(chosen_pattern['bars']))}</div></div><div class="lesson-title">{escape(t(chosen_pattern['name']))}</div><div class="lesson-text">{escape(t(chosen_pattern['structure']))}</div><div style="margin-top:.8rem"><span class="tag">{escape(t('Traditional interpretation'))}: {escape(t(chosen_pattern['bias']))}</span></div></div>""",
             unsafe_allow_html=True,
         )
         content_heading('Recognition checklist')
@@ -2217,7 +2941,7 @@ elif chosen_page == '02A Candlestick Patterns':
         # load_prices already respects the selected period; don't truncate a one-year view to 90 candles.
         real_one = real_data[real_data["ticker"] == real_symbol].sort_values("date").copy() if not real_data.empty else pd.DataFrame()
         if not real_one.empty:
-            content_heading(f'{real_symbol} · Historical daily candles ({PERIODS[real_period]})')
+            content_heading(t('{symbol} · Historical daily candles ({period})', symbol=real_symbol, period=t(PERIODS[real_period])))
             real_fig = go.Figure(data=[go.Candlestick(
                 x=real_one["date"], open=real_one["open"], high=real_one["high"], low=real_one["low"], close=real_one["close"], name=real_symbol,
                 increasing_line_color="#059669", decreasing_line_color="#ef4444",
@@ -2231,41 +2955,8 @@ elif chosen_page == '02A Candlestick Patterns':
             st.info(t('No history is available right now. Explore the sample charts above and try again later.'))
 
     st.markdown(t('**What candlestick patterns do:** They describe price structure and suggest questions to investigate. Results vary by market, sample, pattern definition and trading costs. Test an idea against historical data before judging its usefulness.'))
-    section_heading("STEP 3 · PRACTICE", 'Candlestick pattern check', 'Answer first, then read the explanations. Get at least 5 correct to pass this chapter. You can try again.')
-    pattern_questions = [
-        ('A Hammer and a Hanging Man look similar. What mainly distinguishes them?', ['The candle color', 'The trend before the pattern', 'The share price'], 1, 'A Hammer is usually discussed after a decline; a Hanging Man after a rise. Their shapes are similar, so the earlier trend matters more than color.'),
-        ('What is the most careful basic reading of a Doji?', ['The price must reverse', 'Open and close are close together: neither side made much net progress in that interval', 'Trading volume is at its highest'], 1, 'A Doji describes an open and close close together. It does not choose the next direction. Check the earlier trend and later candles.'),
-        ('What is the typical Bullish Engulfing structure?', ['A small green body fits inside the previous red body', 'A later green body covers the previous red body', 'Three candles with falling closes'], 1, 'A typical Bullish Engulfing has a bearish body followed by a larger bullish body. Context and confirmation still matter.'),
-        ('What is the classic three-candle Morning Star structure?', ['A long red candle, a small body, then a strong green candle', 'Three long green candles', 'Three Doji candles'], 0, 'A Morning Star is a possible recovery after a decline: strong selling, then hesitation, then an upward recovery in the third candle.'),
-        ('What can a long upper wick tell you?', ['The price will definitely fall', 'The price reached higher levels but did not hold them; check the trend, location and later candles', 'Company profits must be falling'], 1, 'An upper wick shows that price went higher during the interval and fell back before the close. It cannot prove what comes next.'),
-        ('Why check later candles after spotting a pattern?', ['A pattern name cannot decide the future; later price action adds evidence', 'To make the chart colors look better', 'Every pattern finishes within two candles'], 0, 'Later price action can support or weaken the first interpretation, without guaranteeing a result. Waiting may also mean missing part of a move.'),
-        ('What is a responsible way to use candlestick patterns?', ['Buy immediately whenever a bullish pattern appears', 'Use them as clues alongside trend, key levels, volume, risk and other evidence', 'Choose only the prettiest historical examples'], 1, 'Patterns describe price action. They are not standalone trading instructions. Use context, clear risk limits and independent checks.'),
-    ]
-    with st.form("candle_patterns_quiz_form"):
-        quiz_answers = []
-        for qi, (question, options, correct_idx, explanation) in enumerate(pattern_questions):
-            quiz_answers.append(st.radio(f"{qi+1}. {t(question)}", options, key=f"candle_pattern_quiz_{qi}", index=None, format_func=t))
-        quiz_submit = st.form_submit_button(t('Submit chapter answers'), width="stretch")
-    if quiz_submit:
-        score = sum(answer == question[1][question[2]] for answer, question in zip(quiz_answers, pattern_questions))
-        all_answered = all(answer is not None for answer in quiz_answers)
-        if not all_answered:
-            st.warning(t('Answer every question before submitting.'))
-        else:
-            passed = score >= 5
-            record_quiz_attempt('Candlestick Patterns', passed)
-            st.session_state["candle_pattern_quiz_result"] = {"score": score, "passed": passed, "answers": quiz_answers}
-    result = st.session_state.get("candle_pattern_quiz_result")
-    if result:
-        if result["passed"]:
-            st.success(t("You answered {score}/{total} correctly and passed the pattern check.", score=result['score'], total=len(pattern_questions)))
-        else:
-            st.warning(t("You answered {score}/{total} correctly. Read the explanations and try again. Any earlier pass stays recorded.", score=result['score'], total=len(pattern_questions)))
-        for qi, (question, options, correct_idx, explanation) in enumerate(pattern_questions):
-            chosen_answer = result["answers"][qi]
-            with st.expander(f"{('✓' if chosen_answer == options[correct_idx] else '↻')} {t('Question')} {qi + 1} {t('explanation')}"):
-                st.markdown(f'**{t("Correct answer")}:** {t(options[correct_idx])}\n\n{t(explanation)}')
-    lesson_completion_button('Candlestick Patterns', "finish_candle_patterns")
+    investment_scenario_card('Candlestick Patterns')
+    next_lesson_button('02A Candlestick Patterns', "finish_candle_patterns")
     st.markdown(t('[↑ Back to lesson top](#candle-pattern-top)'), unsafe_allow_html=False)
 
 
@@ -2279,7 +2970,7 @@ elif chosen_page == '02B Technical Indicators':
         "LESSON 02B · TECHNICAL INDICATORS",
     )
     st.markdown(
-        '<div class="callout"><b>Start with this idea:</b> Technical indicators turn past prices or volume into lines and readings that are easier to inspect. They organize information; they cannot reveal the future. Sensitive settings may react faster and produce more false signals. Several indicators using the same prices are not several independent pieces of evidence.</div>',
+        t('<div class="callout"><b>Start with this idea:</b> Technical indicators turn past prices or volume into lines and readings that are easier to inspect. They organize information; they cannot reveal the future. Sensitive settings may react faster and produce more false signals. Several indicators using the same prices are not several independent pieces of evidence.</div>'),
         unsafe_allow_html=True,
     )
     section_heading(
@@ -2373,7 +3064,7 @@ elif chosen_page == '02B Technical Indicators':
                 config={"displaylogo": False, "scrollZoom": False, "doubleClick": "reset"},
             )
             st.caption(
-                f"Data: {tech_symbol} · {TICKERS.get(tech_symbol, tech_symbol)}|{PERIODS[tech_period]}|{pd.Timestamp(tech_frame['date'].min()):%Y-%m-%d} to {pd.Timestamp(tech_frame['date'].max()):%Y-%m-%d}. Source: Yahoo Finance adjusted daily data."
+                t("Data: {symbol} · {name}|{period}|{start} to {end}. Source: Yahoo Finance adjusted daily data.", symbol=tech_symbol, name=TICKERS.get(tech_symbol, tech_symbol), period=PERIODS[tech_period], start=f"{pd.Timestamp(tech_frame['date'].min()):%Y-%m-%d}", end=f"{pd.Timestamp(tech_frame['date'].max()):%Y-%m-%d}")
             )
             if tech_show_levels or tech_show_fibonacci:
                 extrema = technical_range_extrema(tech_frame)
@@ -2399,8 +3090,8 @@ elif chosen_page == '02B Technical Indicators':
     # The explanation is directly below the chart and follows the single selected indicator.
     with st.container(border=True):
         if tech_indicator_choice == 'Fibonacci Retracement':
-            content_heading('Fibonacci Retracement | Divide a price move into reference levels')
-            st.markdown(escape_markdown_dollars("""
+            content_heading(t('Fibonacci Retracement | Divide a price move into reference levels'))
+            st.markdown(escape_markdown_dollars(t("""
 **What is Fibonacci Retracement?** After a rise or fall, price may move back part of the way. Retracement lines mark commonly watched proportions of that earlier move.
 
 | Level | Plain meaning | After a move from $100 to $150 |
@@ -2416,73 +3107,14 @@ elif chosen_page == '02B Technical Indicators':
 **Where do these lines come from?** This lab uses the highest and lowest prices in your selected history range. It does not automatically choose the best local swing. Changing the range changes the endpoints and reference prices.
 
 **Remember:** The 50% level is a common midpoint reference, not a ratio of adjacent Fibonacci numbers. None of these levels guarantees a reversal. Watch what price actually does around them.
-"""))
+""")
+))
 
         else:
             render_technical_indicator_lesson(tech_indicator_choice)
 
-    with st.expander(t('Indicator groups | Ask a question, then choose a tool'), expanded=False):
-        map_cols = st.columns(4, gap="small")
-        map_cards = [
-            ("🧭", 'Trend and trend strength', "MA / EMA、ADX", 'Which way is the average price moving? Is a stronger trend developing?'),
-            ("⚡", 'Momentum', 'RSI, MACD, Stochastic', 'How is the strength or recent position of price changing?'),
-            ("〰️", 'Volatility', 'Bollinger Bands', 'Is the recent price range widening or narrowing?'),
-            ("📊", 'Price and volume', "OBV", 'Does the direction of cumulative volume agree with price?'),
-        ]
-        for col, (icon_text, title_text, tags_text, body_text) in zip(map_cols, map_cards):
-            with col:
-                info_card(icon_text, title_text, body_text, tags_text)
-    section_heading("A REPEATABLE METHOD", 'A repeatable chart-reading routine', 'Use the same order each time: describe the evidence, suggest an explanation, then look for opposing evidence and risks.')
-    flow_cols = st.columns(4, gap="medium")
-    flow_steps = [
-        ("01", 'Location and trend', 'Start with price structure and SMA / EMA direction. A fresh crossover alone is not enough.'),
-        ("02", 'Momentum', 'Next inspect RSI, MACD or Stochastic. Their information overlaps, so you do not need all three.'),
-        ("03", 'Volatility and volume', 'Use Bollinger Bands for changes in volatility, and volume / OBV for price-volume clues.'),
-        ("04", 'Check the opposite case and manage risk', 'Review support, resistance, events and what would invalidate your idea. Look for opposing evidence.'),
-    ]
-    for col, (number, title_text, body_text) in zip(flow_cols, flow_steps):
-        with col:
-            st.markdown(
-                f'<div class="cycle-card"><div class="cycle-num">{number}</div><div class="cycle-title">{title_text}</div><div class="cycle-body">{body_text}</div></div>',
-                unsafe_allow_html=True,
-            )
-
-    section_heading("KNOWLEDGE CHECK", 'Chapter check | Understand, then explain', 'Get at least 6 correct to pass. Submit to see answers and explanations. You can retry.')
-    tech_questions = [
-        ('What is a careful reading when SMA 5 crosses above SMA 20?', ['The short-term average has strengthened relative to the longer-term average; the signal may lag or fail in a sideways market.', 'The stock must rise for the next 20 days.', 'Volume must increase at the same time.'], 0, 'A crossover describes a relationship between past average prices. Check the trend, location and risks; it does not guarantee direction.'),
-        ('What is a reasonable reading when RSI is above 70?', ['The stock must fall on the next candle.', 'Recent upward momentum is relatively strong; RSI may be in the commonly called overbought zone, but can stay high in a strong trend.', 'The company is cheaper than its peers.'], 1, '70 is a common reference, not a certain reversal level. RSI describes price momentum, not company value.'),
-        ('Where do the MACD line and Signal line mainly come from?', ['Company revenue and net income.', 'Volume and shares outstanding.', 'Exponential moving averages of different lengths and a smoothed result.'], 2, 'The MACD line is EMA 12 minus EMA 26. The Signal line is usually its 9-period EMA. Both use past prices.'),
-        ('What does a clear narrowing of Bollinger Bands describe?', ['An upward breakout must happen immediately.', 'Recent price volatility has become smaller; the direction of any later expansion is unknown.', 'The stock is proven to be undervalued.'], 1, 'Narrow bands describe volatility. They do not choose breakout direction. Check later price action and context.'),
-        ('How does Stochastic differ from RSI?', ['Stochastic locates the close within a recent high-low range; RSI compares the relative size of recent gains and losses.', 'Stochastic uses only profit; RSI uses only volume.', 'Both can predict the exact reversal date.'], 0, 'Both are momentum oscillators, but use different calculations. Their signals may overlap.'),
-        ('What is a reasonable reading when ADX is above 25?', ['The trend must be upward because ADX rises only in rising markets.', 'The trend may be stronger, but ADX alone does not show direction.', 'RSI must already be above 70.'], 1, 'ADX measures trend strength. +DI and −DI provide directional comparisons. 20 / 25 are common guidelines, not fixed rules.'),
-        ('What should you do if price rises but OBV does not?', ['Assume price must fall and sell immediately.', 'Ignore volume because it is never useful.', 'Treat the disagreement as a clue; check price structure, unusual volume and later action.'], 2, 'OBV divergence or lack of confirmation deserves investigation. It does not prove a reversal.'),
-        ('Why avoid treating all indicators as independent confirmations?', ['Some use the same prices, so their information overlaps; sensitive tools may also produce more false signals.', 'More indicators must mean better statistical accuracy.', 'Indicators work only for options, not stocks.'], 0, 'Know what each tool measures, avoid counting the same evidence twice, and seek opposing evidence.'),
-    ]
-    with st.form("technical_indicator_quiz_form"):
-        tech_answers = []
-        for qi, (question, options, correct_idx, explanation) in enumerate(tech_questions):
-            tech_answers.append(st.radio(f"{qi + 1}. {t(question)}", options, index=None, key=f"technical_indicator_quiz_{qi}", format_func=t))
-        tech_submit = st.form_submit_button(t('Submit chapter answers'), width="stretch")
-    if tech_submit:
-        if any(answer is None for answer in tech_answers):
-            st.warning(f'There are {sum((answer is None for answer in tech_answers))} unanswered questions. Answer all of them before submitting.')
-        else:
-            score = sum(answer == q[1][q[2]] for answer, q in zip(tech_answers, tech_questions))
-            passed = score >= 6
-            record_quiz_attempt('Technical Indicators', passed)
-            st.session_state["tech_indicator_quiz_result"] = {"score": score, "passed": passed, "answers": tech_answers}
-    tech_result = st.session_state.get("tech_indicator_quiz_result")
-    if tech_result:
-        if tech_result["passed"]:
-            st.success(f"You answered {tech_result['score']}/{len(tech_questions)} correctly and passed this chapter.")
-        else:
-            st.warning(f"You answered {tech_result['score']}/{len(tech_questions)} correctly. Read the explanations and try again. Any earlier pass stays recorded.")
-        for qi, (question, options, correct_idx, explanation) in enumerate(tech_questions):
-            selected_answer = tech_result["answers"][qi]
-            with st.expander(f"{('✓' if selected_answer == options[correct_idx] else '↻')} {t('Question')} {qi + 1} {t('explanation')}"):
-                st.markdown(f'**{t("Correct answer")}:** {t(options[correct_idx])}\n\n{t(explanation)}')
-
-    lesson_completion_button('Technical Indicators', "finish_technical_indicators")
+    investment_scenario_card('Technical Indicators')
+    next_lesson_button('02B Technical Indicators', "finish_technical_indicators")
 
 
 # ============================================================
@@ -2500,7 +3132,7 @@ elif chosen_page == '03 How Orders Work':
         ("06", 'Check fills and records', 'An order may fill fully, fill partly, remain unfilled, be rejected or be canceled. Check price, quantity, fees and statements after a fill.'),
     ]
     for num, title, body in workflow:
-        st.markdown(f'<div class="step-line"><div class="step-num">{num}</div><div class="step-body"><b>{title}</b><br>{body}</div></div>', unsafe_allow_html=True)
+        st.markdown(f'<div class="step-line"><div class="step-num">{num}</div><div class="step-body"><b>{t(title)}</b><br>{t(body)}</div></div>', unsafe_allow_html=True)
 
     section_heading("ORDER TYPES", 'How do three common order types differ?')
     order_types = ['Market order', 'Limit order', 'Stop order']
@@ -2541,20 +3173,8 @@ Some brokers offer **stop-limit orders**, which may remain unfilled in a fast ma
     bid_col.metric('Best bid', "$99.95")
     ask_col.metric('Best ask', "$100.05")
     last_col.metric('Last traded price', "$100.00")
-    st.markdown(escape_markdown_dollars('<div class="callout">Bid-ask spread = best ask − best bid = $0.10. The spread is one trading cost. Quotes can change, and execution also depends on available liquidity and the order queue.</div>'), unsafe_allow_html=True)
-    order_choice = st.radio(t('You want to buy 10 shares. What matters most?'), [
-        'Fill promptly, accepting that the price may change: a market order fits this aim',
-        'Pay $99.90 or less: consider a buy limit order, which may not fill',
-        'Any order can guarantee a fill at $100.00',
-    ], key="order_type_practice", format_func=t)
-    if st.button(t('Check the order exercise'), key="order_type_submit"):
-        passed = order_choice.startswith('Fill promptly') or order_choice.startswith('Pay $99.90')
-        record_quiz_attempt('How Orders Work', passed)
-        if passed:
-            st.success(t('Correct: Order types involve different tradeoffs between price control and execution. Your aim, market conditions and broker rules matter.'))
-            st.session_state["order_practice_passed"] = True
-        else:
-            st.error(t('No common order guarantees the last traded price in all conditions. A market order has an uncertain price; a limit order may not fill.'))
+    st.markdown(escape_markdown_dollars(t('<div class="callout">Bid-ask spread = best ask − best bid = $0.10. The spread is one trading cost. Quotes can change, and execution also depends on available liquidity and the order queue.</div>')), unsafe_allow_html=True)
+
     with st.expander(t('More details to understand before trading')):
         st.markdown(t("""
 - **Quantity:** Whole shares, fractional shares and minimum order sizes depend on the security and broker.
@@ -2564,8 +3184,9 @@ Some brokers offer **stop-limit orders**, which may remain unfilled in a fast ma
 - **Settlement:** A trade executing and the cash/securities settling are different events. Check the market, product and broker's settlement rules.
 - **Advanced trading:** Margin, short selling, options and leveraged products add mechanisms and risks. First understand ordinary cash purchases and sales.
 """))
-    st.markdown('<div class="warning-callout">This page does not connect to a broker or place real orders. For actual order choices, execution rules and fees, use your regulated broker’s current documents.</div>', unsafe_allow_html=True)
-    lesson_completion_button('How Orders Work', "finish_trade_mechanics")
+    st.markdown(t('<div class="warning-callout">This page does not connect to a broker or place real orders. For actual order choices, execution rules and fees, use your regulated broker’s current documents.</div>'), unsafe_allow_html=True)
+    investment_scenario_card('How Orders Work')
+    next_lesson_button('03 How Orders Work', "finish_trade_mechanics")
 
 
 # ============================================================
@@ -2605,10 +3226,10 @@ elif chosen_page == '04 Researching a Company':
             with nav_cols[i]:
                 active_class = " is-active" if active else ""
                 st.markdown(
-                    f'<div class="statement-nav-card{active_class}"><div class="statement-nav-number">FINANCIAL STATEMENT {card["prefix"]}</div><div class="statement-nav-title">{card["label"]}</div><div class="statement-nav-question">{card["question"]}</div><div class="statement-nav-copy">{card["copy"]}</div></div>',
+                    f'<div class="statement-nav-card{active_class}"><div class="statement-nav-number">{t("FINANCIAL STATEMENT")} {card["prefix"]}</div><div class="statement-nav-title">{t(card["label"])}</div><div class="statement-nav-question">{t(card["question"])}</div><div class="statement-nav-copy">{t(card["copy"])}</div></div>',
                     unsafe_allow_html=True,
                 )
-                button_label = '✓ Currently viewing' if active else 'View chart + walkthrough →'
+                button_label = t('✓ Currently viewing') if active else t('View chart + walkthrough →')
                 st.button(
                     button_label,
                     key=f"statement_nav_{i}",
@@ -2631,7 +3252,7 @@ elif chosen_page == '04 Researching a Company':
                 decreasing={"marker": {"color": "#ef4444"}},
                 totals={"marker": {"color": "#2563eb"}},
             ))
-            content_heading('Orange Grove Drinks · Profit bridge')
+            content_heading(t('Orange Grove Drinks · Profit bridge'))
             style_fig(income_fig, 455)
             income_fig.update_layout(
                 showlegend=False, title=None,
@@ -2643,7 +3264,7 @@ elif chosen_page == '04 Researching a Company':
             st.plotly_chart(income_fig, width="stretch", key="income_statement_waterfall")
             st.caption(t('Items run across the bottom; amounts run up the side. Costs reduce the previous total. Subtotals show what remains. Hover over a bar to check its value.'))
 
-            content_heading('Read the Income statement step by step', level="h3")
+            content_heading(t('Read the Income statement step by step'), level="h3")
             st.markdown(t('**Revenue is the starting point.** Follow sales down through costs and expenses to profit. This chart shows accounting profit for a reporting period. Cash on hand, debt and whether a stock is attractively priced require other evidence.'))
             income_steps = [
                 ('Step 1 | Revenue $10,000', "Customers' drink and snack purchases create $10,000 of sales. Making products, paying staff and running stores still cost money. For a real company, ask whether growth came from more sales, higher prices, acquisitions or currency changes, and check how revenue is recognized."),
@@ -2652,9 +3273,9 @@ elif chosen_page == '04 Researching a Company':
                 ('Step 4 | Subtract interest and taxes of $500 → net income $1,500', 'Interest, income tax and related items total $500 here. Net income = $2,000 − $500 = $1,500. Net margin = $1,500 ÷ $10,000 = 15%: $0.15 of accounting profit per $1 of sales. Cash received can differ.'),
             ]
             for step_title, step_copy in income_steps:
-                st.markdown(escape_markdown_dollars(f"**{step_title}**\n\n{step_copy}"))
-            st.markdown(escape_markdown_dollars('Results: gross profit $6,000 (60% gross margin); operating income $2,000 (20% operating margin); net income $1,500 (15% net margin). Each margin represents a different stage of cost deductions.'))
-            content_heading('What should you ask next?', level="h3")
+                st.markdown(escape_markdown_dollars(f"**{t(step_title)}**\n\n{t(step_copy)}"))
+            st.markdown(escape_markdown_dollars(t('Results: gross profit $6,000 (60% gross margin); operating income $2,000 (20% operating margin); net income $1,500 (15% net margin). Each margin represents a different stage of cost deductions.')))
+            content_heading(t('What should you ask next?'), level="h3")
             st.markdown(t("""- **Are margins improving?** Compare several quarters or years. Are costs growing faster than revenue?
 - **Can growth continue?** Separate more sales, price increases and one-time effects. Read management discussion, segment data and notes.
 - **Did profit become cash?** Accrual accounting can record a credit sale before the customer pays. Compare the Cash flow statement."""))
@@ -2726,7 +3347,7 @@ elif chosen_page == '04 Researching a Company':
 - **Profit versus cash:** Check receivables, inventory, payables and depreciation.
 - **Investment spending:** Identify equipment spending, acquisitions and other investments.
 - **Funding sources:** Distinguish operating cash, asset sales, borrowing and share issuance."""))
-        content_heading('Connect the three statements')
+        content_heading(t('Connect the three statements'))
         st.markdown(t("""- **Income statement:** Revenue, costs, expenses and profit over a period.
 - **Balance sheet:** Assets, liabilities and equity on a reporting date.
 - **Cash flow statement:** Where cash came from and went during a period.
@@ -2854,26 +3475,12 @@ Read them together. Receivables, inventory, depreciation, capital expenditures a
         }
         case_name = st.selectbox(t('Choose a case to investigate'), list(cases.keys()), key="company_investigation_case", format_func=t)
         case = cases[case_name]
-        # Each case has different answer choices. Clear a stale answer before
-        # constructing the radio widget so a previous case's option cannot linger.
-        if st.session_state.get("company_case_answer") not in case["options"]:
-            st.session_state["company_case_answer"] = case["options"][0]
         st.markdown(f"**{case_name}**")
         st.write(t(case["story"]))
-        case_answer = st.radio(t(case["question"]), case["options"], key="company_case_answer", format_func=t)
-        if st.button(t('Submit and review the evidence'), key="company_case_submit"):
-            passed = case_answer == case["options"][case["correct"]]
-            st.session_state["company_case_last"] = {"case": case_name, "passed": passed, "answer": case_answer}
-            record_quiz_attempt('Researching a Company', passed)
-        last_case_result = st.session_state.get("company_case_last", {})
-        if last_case_result.get("case") == case_name:
-            if last_case_result.get("passed"):
-                st.success(t('Good reasoning. You chose to gather evidence before drawing a trading conclusion from one number.'))
-            else:
-                st.error(t('Look again at the conflicting signals and try another answer.'))
-            st.markdown(f"**Explanation:** {case['answer']}")
-        with st.expander(t('Hint: What does evidence first mean?')):
-            st.write(t('When numbers disagree, seek time series, statement notes, management discussion, industry comparisons and cash flow explanations. Write down what remains unknown.'))
+        st.markdown(f'**{t("Question")}:** {t(case["question"])}')
+        with st.expander(t('How would an analyst investigate this?')):
+            st.markdown(t(case["answer"]))
+
 
     # --- Tab 5: apply framework to real data without pretending all fields are available ---
     elif lesson_section == '04 · Research a Real Company':
@@ -2967,7 +3574,8 @@ Read them together. Receivables, inventory, depreciation, capital expenditures a
 
     st.markdown("---")
     st.caption(t('These example numbers are fictional teaching data.'))
-    lesson_completion_button('Researching a Company', "finish_company_research")
+    investment_scenario_card('Researching a Company')
+    next_lesson_button('04 Researching a Company', "finish_company_research")
 
 
 # ============================================================
@@ -2990,20 +3598,11 @@ elif chosen_page == '05 Why Stock Prices Move':
                 info_card(f[0], f[1], f[2], f[3])
 
     st.write("")
-    section_heading("CASE PRACTICE", 'Case study | Why might a stock fall after good earnings?', 'This is a fictional teaching scenario.')
-    st.markdown('<div class="lesson-card"><div class="lesson-title">The situation</div><div class="lesson-text">A technology company reports quarterly profit growth of 20%. Analysts had expected 30%, and the company lowers next quarter’s sales guidance.</div></div>', unsafe_allow_html=True)
-    case_answer = st.radio(t('Which explanation makes most sense?'), [
-        'Profit growth must raise the price, so the market reaction makes no sense',
-        'Investors may focus on the missed expectation and weaker future guidance',
-        'Higher daily volume proves the price must fall',
-    ], key="factor_case", format_func=t)
-    if st.button(t('Review the case'), key="factor_submit"):
-        passed = case_answer.startswith('Investors may')
-        record_quiz_attempt('Why Stock Prices Move', passed)
-        if passed:
-            st.success(t('Correct. Markets compare results with earlier expectations. The gap often helps explain a short-term reaction.'))
-        else:
-            st.error(t('20% growth is the reported result. Investors also compare what they expected and assess the future outlook.'))
+    section_heading("CASE PRACTICE", 'Case study | Why might a stock fall after good earnings?', 'This is a fictional teaching scenario. Read it, then compare your reasoning with the note below.')
+    st.markdown(f'<div class="lesson-card"><div class="lesson-title">{t("The situation")}</div><div class="lesson-text">{t("A technology company reports quarterly profit growth of 20%. Analysts had expected 30%, and the company lowers next quarter’s sales guidance.")}</div></div>', unsafe_allow_html=True)
+    with st.expander(t('Read one reasonable explanation')):
+        st.markdown(t('Profit grew 20%, but analysts expected 30% and next-quarter guidance was cut. Investors compare the result with what was already priced in: the expectation changed, not only the reported number. Volume describes activity; it does not prove direction.'))
+
     with st.expander(t('Investigate price changes at four levels')):
         st.markdown(t("""
 1. **Company:** Sales, pricing, costs, management, products, competitors, earnings and guidance.
@@ -3021,8 +3620,9 @@ One event may affect several levels and may already be expected. Record event da
 - **Timing:** Entry price, holding period, costs and investor behavior affect returns even when a longer-term idea seems reasonable.
 """))
     st.markdown(t('**Verify the data:** Compare prices and volume with official filings, announcement dates and economic data for the same period. Sources are collected on Data & Methods.'))
-    st.markdown('<div class="warning-callout">Build a useful habit: describe what the data shows, then seek evidence for an explanation. One event happening before another does not prove it caused it.</div>', unsafe_allow_html=True)
-    lesson_completion_button('Why Stock Prices Move', "finish_factors")
+    st.markdown(t('<div class="warning-callout">Build a useful habit: describe what the data shows, then seek evidence for an explanation. One event happening before another does not prove it caused it.</div>'), unsafe_allow_html=True)
+    investment_scenario_card('Why Stock Prices Move')
+    next_lesson_button('05 Why Stock Prices Move', "finish_factors")
 
 
 # ============================================================
@@ -3061,9 +3661,9 @@ elif chosen_page == '06 Risk & Investor Protection':
     ]
     checks = []
     for idx, label in enumerate(check_items):
-        checks.append(st.checkbox(label, key=f"investor_check_{idx}"))
+        checks.append(st.checkbox(t(label), key=f"investor_check_{idx}"))
     checked_count = sum(checks)
-    st.progress(checked_count / len(check_items), text=f'You completed {checked_count}/{len(check_items)} self-check items')
+    st.progress(checked_count / len(check_items), text=t('You completed {done}/{total} self-check items', done=checked_count, total=len(check_items)))
     if checked_count < len(check_items):
         st.caption(t('Use this checklist to review risk recognition. Return to the relevant lesson for any unclear item.'))
     else:
@@ -3105,16 +3705,16 @@ Before investing, record your reasons, main risks, verification sources and when
 You do not need to master these tools now. Learn their added complexity and risk before considering their use.
 """))
 
-    scam_answer = st.radio(t('A social-media group promises high monthly profits and asks you to transfer money today for an inside stock list. What is the careful response?'), [
-        'Transfer quickly to avoid missing out', 'Pause and independently verify the organization and sources', 'Send a little first, then add more after the guaranteed profit'], key="scam_practice", format_func=t)
-    if st.button(t('Check your scam awareness'), key="scam_submit"):
-        passed = scam_answer.startswith('Pause')
-        record_quiz_attempt('Risk & Investor Protection', passed)
-        if passed:
-            st.success(t('Correct. Guaranteed returns and pressure to transfer are warning signs. Verify independently and protect your personal and account information.'))
-        else:
-            st.error(t("Guaranteed returns and urgency deserve caution. A chat group's recommendation is not a reason to transfer funds or trade."))
-    lesson_completion_button('Risk & Investor Protection', "finish_investor_protection")
+
+    investment_scenario_card('Risk & Investor Protection')
+    next_lesson_button('06 Risk & Investor Protection', "finish_investor_protection")
+
+
+# ============================================================
+# Portfolio review
+# ============================================================
+elif chosen_page == 'Portfolio Review':
+    portfolio_review_page()
 
 
 # ============================================================
@@ -3234,7 +3834,7 @@ elif chosen_page == 'Final Quiz':
     with st.form("final_comprehensive_quiz_form"):
         answers: list[int | None] = []
         for i, q in enumerate(questions):
-            st.markdown(f'<div class="section-kicker">QUESTION {i+1:02d} / {len(questions):02d} · {escape(q[4])}</div><div style="font-size:1.02rem;font-weight:750;color:#131722;margin:.25rem 0 .7rem">{escape(q[0])}</div>', unsafe_allow_html=True)
+            st.markdown(f'<div class="section-kicker">{t("QUESTION")} {i+1:02d} / {len(questions):02d} · {escape(t(q[4]))}</div><div style="font-size:1.02rem;font-weight:750;color:#131722;margin:.25rem 0 .7rem">{escape(t(q[0]))}</div>', unsafe_allow_html=True)
             answer = st.radio(t('Choose an answer'), q[1], key=f"comprehensive_answer_{i}", index=None, label_visibility="collapsed", format_func=t)
             answers.append(q[1].index(answer) if answer is not None else None)
             st.markdown("<hr style='margin:.8rem 0 1.2rem'>", unsafe_allow_html=True)
@@ -3262,6 +3862,13 @@ elif chosen_page == 'Final Quiz':
         for i, q in enumerate(questions):
             render_final_answer_review(i + 1, q[0], q[1], int(result["answers"][i]), q[2], q[3], q[4])
         st.button(t('Restart the 24-question quiz'), key="comprehensive_quiz_retry", on_click=reset_comprehensive_quiz)
+
+    st.write("")
+    with st.container(border=True):
+        info_card("💵", t('Now tally the virtual money'),
+                  t('Every decision you settled across the eight lessons is waiting on the portfolio page, with an equity curve, the cost of each choice and a reset button.'))
+        st.button(t('Open the portfolio review →'), key="final_quiz_open_portfolio", width="stretch",
+                  on_click=nav_to, args=('Portfolio Review',))
 
 # ============================================================
 # Data and methodology
@@ -3292,8 +3899,8 @@ The beginner path covers:
 
     section_heading("DATA SOURCE", 'Sources and use limitations')
     st.markdown(t("""
-- **Market data:** The third-party Python package `yfinance` retrieves Yahoo Finance historical data.
-- **Data rights:** Availability for download does not establish permission for public redistribution. `yfinance` is not an officially endorsed Yahoo open API.
+- **Market data:** `yfinance` retrieves Yahoo Finance historical data. If Yahoo is blocked or rate-limits the request, the app falls back to Sina US daily quotes through `akshare`; both return the same daily OHLCV columns.
+- **Data rights:** Availability for download does not establish permission for public redistribution. `yfinance` is not an officially endorsed Yahoo open API. `akshare` is an open-source wrapper around public Sina pages and is likewise not an official API; install the optional fallback with `pip install akshare`.
 - **Course submissions:** If an assignment requires an open API or verifiable open dataset, confirm that this source qualifies or choose a source with clear licensing.
 - **Adjusted prices:** Daily OHLC with `auto_adjust=True` is adjusted. Check definitions, missing data and corporate actions.
 - **Candlestick examples:** The pattern gallery uses synthetic OHLC to show structure. The Learning Home price challenge and real-market lab use historical OHLCV. The price challenge selects a historical sample with nearby SMA and MACD crossovers, hides its next 20 trading days, and reveals them after submission. The selected symbol, dates and source appear beside the exercise. Pattern names and definitions can vary and do not establish predictions.
@@ -3304,8 +3911,8 @@ The beginner path covers:
         st.markdown(t("""
 The project takes inspiration from the public structure of IBKR Campus / Traders' Academy, without copying its lesson content:
 - Start with stocks and ETFs, then explore market structure, research, risk and practice.
-- Combine concepts, examples, interactive exploration and knowledge checks.
-- Allow retries and distinguish lesson completion from quiz results.
+- Combine concepts, examples, interactive exploration and a final quiz.
+- Allow retries in the final quiz and keep lesson completion separate from the quiz result.
 
 The explanations and examples are independently written and do not represent IBKR courses or advice. English indicator and financial-statement names follow TradingView's published terminology.
 

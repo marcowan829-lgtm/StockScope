@@ -70,6 +70,9 @@ def fake_download(tickers, period="1y", group_by="column", **kwargs):
 @pytest.fixture(autouse=True)
 def offline_market(monkeypatch):
     monkeypatch.syspath_prepend(str(ROOT / "dashboard"))
+    import i18n
+    # The site opens in Traditional Chinese; these assertions are written in English.
+    monkeypatch.setattr(i18n, "DEFAULT_LANG", i18n.LANG_EN)
     st.cache_data.clear()
     monkeypatch.setattr(yf, "download", fake_download)
     monkeypatch.setattr(yf.Ticker, "history", fake_history)
