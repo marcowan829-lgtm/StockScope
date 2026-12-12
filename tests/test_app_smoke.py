@@ -11,7 +11,8 @@ def assert_clean(app):
 @pytest.mark.parametrize("page", [
     'Learning Home', '01 Stock Market Basics', '02 Reading Stock Charts', '02A Candlestick Patterns',
     '02B Technical Indicators', '03 How Orders Work', '04 Researching a Company',
-    '05 Why Stock Prices Move', '06 Risk & Investor Protection', 'Final Quiz', 'Data & Methods',
+    '05 Why Stock Prices Move', '06 Risk & Investor Protection', 'Portfolio Review',
+    'Final Quiz', 'Data & Methods',
 ])
 def test_learn_pages(page):
     app = AppTest.from_file(str(ROOT / "learn/app.py"), default_timeout=30)
@@ -33,6 +34,27 @@ def test_dashboard_pages(page):
     assert_clean(app)
     assert app.pills(key="nav_pills").value == (None if page == "Index" else page)
     assert "markets_tab" not in [item.key for item in app.segmented_control]
+
+
+def test_case_study_and_portfolio_review_content():
+    app = AppTest.from_file(str(ROOT / "learn/app.py"), default_timeout=30)
+    app.session_state["main_nav"] = "04 Researching a Company"
+    app.run()
+    assert_clean(app)
+    research = "\n".join(item.value for item in app.markdown)
+    assert "Orange Grove" in research
+
+    app.session_state["main_nav"] = "05 Why Stock Prices Move"
+    app.run()
+    assert_clean(app)
+    factors = "\n".join(item.value for item in app.markdown)
+    assert "Case study | Why might a stock fall after good earnings?" in factors
+
+    app.session_state["main_nav"] = "Portfolio Review"
+    app.run()
+    assert_clean(app)
+    assert any("Starting capital" in (item.label or "") for item in app.metric)
+    assert any(button.key == "pf_go_lesson_01" for button in app.button)
 
 
 def test_all_technical_indicator_options():

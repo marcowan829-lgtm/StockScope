@@ -4,12 +4,12 @@ One Streamlit app combining the market dashboard and the English StockScope Lear
 
 ## Structure
 
-- `dashboard/app.py`: Yahoo Finance downloads, quote snapshots, return/risk calculations, Plotly charts, and direct navigation to Home, Market Overview, Screener, Live Quotes, Returns & Risk, and Stock Research. Its `main()` function renders the selected section; index details open from Home or search.
+- `dashboard/app.py`: Yahoo Finance downloads, quote snapshots, return/risk calculations, Plotly charts, and direct navigation to Home, Market Overview, Screener, and Stock Research. Its `main()` function renders the selected section; index details open from Home or search.
 - `dashboard/.streamlit/config.toml`: the dashboard's light theme and Streamlit settings. Run from `dashboard/` so Streamlit loads this configuration.
 - `dashboard/watchlist_design.py`: local company logos, index badges and the compact watchlist row layout. Bundled marks and source credits are in `dashboard/assets/company-icons/`.
 - `dashboard/chart_help.py`: beginner-friendly chart guides and the native right-hand help drawer, opened by the ? buttons beside charts.
 - `dashboard/learning_integration.py`: book-icon launcher, white study-path drawer, and navigation between markets and lessons in the same session.
-- `learn/app.py`: the English V20 course, including its white Learning Home, technical indicators, synthetic candle examples, eight learning units, quizzes and session progress. It renders inside the main app and can also run independently.
+- `learn/app.py`: the V20 course (English, with Traditional Chinese as the default in the live app), including Learning Home, technical indicators, synthetic candle examples, eight learning units, Orange Grove / earnings case studies, a virtual Portfolio Review, quizzes and session progress. It renders inside the main app and can also run independently.
 - Both modules use the same Python dependencies. Data caches and user selections are held by Streamlit; there is no application database or brokerage integration.
 - `tests/`: offline regression tests for both apps, including page rendering and interactions with deterministic market data.
 
@@ -20,17 +20,15 @@ US-stock research workbench (intraday watch plus historical analysis).
 | Top navigation | Functions |
 | --- | --- |
 | Home | Main indices, selected-symbol chart, and the session watchlist |
-| Market Overview | Group return heatmap, top performers, daily movers, volume leaders, and universe table |
-| Screener | Return/volatility filters, sorting, and shortlist export |
-| Live Quotes | Intraday candles, volume, refresh controls, and monitored symbols |
-| Returns & Risk | Rebased performance comparison and return-versus-volatility chart |
+| Market Overview | Group return heatmap, gainers/losers, volume leaders, and universe table |
+| Screener | Return/volatility filters, sorting, shortlist export, and rebased comparison / risk charts |
 | Stock Research | Individual price history, return/risk metrics, and company fundamentals |
 
-The former Markets sub-tabs now open directly from the top navigation.
+Older bookmarks named Live Quotes or Returns & Risk still open Market Overview or Screener.
 
 The watchlist uses clickable rows with a circular company mark or index badge, full name, ticker chip, latest price, and daily absolute/percentage change. The selected symbol has a blue border. Add names with **＋**; remove them through **Manage watchlist**. Icons are bundled locally, with initial badges for symbols without a bundled logo.
 
-Each chart has a **?** button. It opens a guide on the right with reading steps, a made-up numerical example, what the chart can tell you, and common misunderstandings. Home and index price guides follow the selected Line/Candle/Area/Baseline view. Close with **×**, **Esc**, or a click outside the guide.
+Each chart has a **?** button. It opens a guide on the right with reading steps, a made-up numerical example, what the chart can tell you, and common misunderstandings. Home and index price guides follow the selected Candle/Line/Area view. Close with **×**, **Esc**, or a click outside the guide.
 
 Chart-help popups also include a **Want to learn more?** description and an arrow button that opens the relevant lesson directly. Candle guides link to Lesson 02A Candlestick Patterns.
 
@@ -50,9 +48,9 @@ Open **http://localhost:8501**. Needs Python 3.11+ and internet (`yfinance`).
 
 ## Integrated learning
 
-Click the **book icon inside the semicircle at the right edge** of a market page. A white study-path drawer lists all lessons, the final quiz and Data & Methods. Click any item to display it across the content area below the existing site navigation. The study path stays in the book-button popup, so lesson pages have no permanent study-path panel. Learning Home, lessons, cards, quiz results and chart backgrounds all use white surfaces. Use **Back to markets** to return; the watchlist, chart settings and completed lessons remain in the session.
+Click the **book icon inside the semicircle at the right edge** of a market page. A white study-path drawer lists all lessons, **Portfolio Review**, the final quiz and Data & Methods. Click any item to display it across the content area below the existing site navigation. Lesson 04 uses the fictional Orange Grove Drinks case; Lesson 05 includes an earnings case study; Portfolio Review tracks eight virtual $100,000 decisions. The site opens in Traditional Chinese (`?lang=en` switches to English). The study path stays in the book-button popup, so lesson pages have no permanent study-path panel. Learning Home, lessons, cards, quiz results and chart backgrounds all use white surfaces. Use **Back to markets** to return; the watchlist, chart settings and completed lessons remain in the session.
 
-All learner-facing text, controls, exercises, chart labels and quiz explanations are in English. Indicator and financial-statement names follow [TradingView Technical Ratings](https://www.tradingview.com/support/solutions/43000614331-technical-ratings/), [candlestick terminology](https://www.tradingview.com/support/solutions/43000745269-introduction-to-candlestick-charts-and-patterns/) and [financial data terminology](https://www.tradingview.com/support/solutions/43000543506-how-to-access-financial-data-on-tradingview/). The explanations are written independently for beginners.
+Learner-facing text is available in English and Hong Kong Traditional Chinese. Indicator and financial-statement names follow [TradingView Technical Ratings](https://www.tradingview.com/support/solutions/43000614331-technical-ratings/), [candlestick terminology](https://www.tradingview.com/support/solutions/43000745269-introduction-to-candlestick-charts-and-patterns/) and [financial data terminology](https://www.tradingview.com/support/solutions/43000543506-how-to-access-financial-data-on-tradingview/). The explanations are written independently for beginners.
 
 Run the combined app from Terminal:
 
