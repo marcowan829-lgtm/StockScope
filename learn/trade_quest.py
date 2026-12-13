@@ -1,7 +1,6 @@
-"""Interactive pre-trade checklist game for the learning course.
+"""Trade Quest: a five-step practice checklist before a first stock order.
 
-This is a branching teaching simulation. It never contacts a broker and never
-places a real order. The live market dashboard is unchanged.
+Teaching simulation only. It never contacts a broker and never places an order.
 """
 from __future__ import annotations
 
@@ -18,415 +17,353 @@ from i18n import t
 
 
 QUEST_KEY = "trade_quest"
+STEPS = ("Account", "Research", "Plan", "Order type", "Confirm")
+LAST_PRICE = 100.00
+FEE_PER_ORDER = 5.00
+
+# Widget defaults. Widget keys start with "tq_" so their answers survive
+# moving between steps (see _keep_answers).
+DEFAULTS = {
+    "tq_account": None,
+    "tq_setup_broker": False,
+    "tq_setup_kyc": False,
+    "tq_setup_bank": False,
+    "tq_setup_fees": False,
+    "tq_research": None,
+    "tq_res_business": False,
+    "tq_res_news": False,
+    "tq_res_trend": False,
+    "tq_res_risk": False,
+    "tq_plan_hold": None,
+    "tq_plan_loss": 10,
+    "tq_plan_why": "",
+    "tq_order": None,
+    "tq_limit_price": 99.50,
+    "tq_stop_price": 102.00,
+    "tq_qty": 10,
+    "tq_cf_side": False,
+    "tq_cf_qty": False,
+    "tq_cf_price": False,
+    "tq_cf_fees": False,
+    "tq_cf_loss": False,
+}
+
+ORDER_INFO = {
+    "market": (
+        "Market order",
+        "Buys straight away at the best price sellers are offering now.",
+        "Fast and almost always fills.",
+        "The price you get can be a little worse than the price you saw (slippage).",
+    ),
+    "limit": (
+        "Limit order",
+        "Buys only at your price or lower.",
+        "You control the most you will pay.",
+        "If the price never comes down to your limit, nothing is bought.",
+    ),
+    "stop": (
+        "Conditional (stop) order",
+        "Waits until the price reaches a trigger, then sends the order automatically.",
+        "Useful for rules like “only buy if it breaks above $102”.",
+        "The trigger is not a promised price; the fill can be different.",
+    ),
+}
 
 
-def _state() -> dict:
-    blob = st.session_state.setdefault(
-        QUEST_KEY,
-        {
-            "node": "intro",
-            "order_type": None,
-            "plan_text": "",
-            "log": [],
-        },
-    )
-    blob.setdefault("node", "intro")
-    blob.setdefault("order_type", None)
-    blob.setdefault("plan_text", "")
-    blob.setdefault("log", [])
-    return blob
+def _quest() -> dict:
+    return st.session_state.setdefault(QUEST_KEY, {"step": 0})
 
 
-def _go(node: str, *, order_type: str | None = None) -> None:
-    state = _state()
-    state["node"] = node
-    if order_type:
-        state["order_type"] = order_type
-    state["log"].append(node)
-    st.rerun()
+def _keep_answers() -> None:
+    for key, value in DEFAULTS.items():
+        st.session_state[key] = st.session_state.get(key, value)
 
 
-def _reset() -> None:
-    st.session_state[QUEST_KEY] = {
-        "node": "intro",
-        "order_type": None,
-        "plan_text": "",
-        "log": [],
-    }
-    for key in list(st.session_state.keys()):
-        if str(key).startswith("tq_"):
-            del st.session_state[key]
-    st.session_state.pop("tq_celebrated", None)
-    st.rerun()
+def _go(step: int) -> None:
+    _quest()["step"] = step
 
 
-def _open_lesson(page: str) -> None:
+def _open_page(page: str) -> None:
     st.session_state["_nav_request"] = page
-    st.rerun()
 
 
-def _stage_index(node: str) -> int:
-    mapping = {
-        "intro": 0,
-        "q1": 1,
-        "setup_account": 1,
-        "practice_tip": 1,
-        "q2": 2,
-        "research_pause": 2,
-        "q3": 3,
-        "plan_pause": 3,
-        "q4": 4,
-        "order_detail": 4,
-        "q5": 5,
-        "submitted": 5,
-    }
-    return mapping.get(node, 0)
+def _restart() -> None:
+    for key in DEFAULTS:
+        st.session_state.pop(key, None)
+    st.session_state.pop("tq_celebrated", None)
+    st.session_state[QUEST_KEY] = {"step": 0}
 
 
-def _word(term: str, meaning: str) -> None:
-    with st.expander(t('What does "{term}" mean?', term=t(term)), icon=":material/menu_book:"):
-        st.write(t(meaning))
+def _submit() -> None:
+    completed = set(st.session_state.get("completed_lessons", []))
+    completed.add("Trade Quest")
+    st.session_state["completed_lessons"] = sorted(completed)
+    _go(6)
 
 
-def _disclaimer() -> None:
-    st.info(
-        t(
-            "StockScope is a student learning project. We are not a licensed broker "
-            "or adviser. Nothing here is a recommendation to buy or sell. No real "
-            "order is sent."
-        ),
-        icon=":material/verified_user:",
-        title=t("Student project · not a broker"),
+def _words(*pairs: tuple[str, str]) -> None:
+    with st.expander(t("New words on this step"), icon=":material/menu_book:"):
+        for term, meaning in pairs:
+            st.markdown(f"**{t(term)}** — {t(meaning)}")
+
+
+def _stepper(step: int) -> None:
+    parts = []
+    for index, name in enumerate(STEPS, start=1):
+        label = t(name)
+        if index < step:
+            parts.append(f":green[:material/check_circle: {label}]")
+        elif index == step:
+            parts.append(f"**:blue[{index} · {label}]**")
+        else:
+            parts.append(f":gray[{index} · {label}]")
+    st.markdown(" :gray[›] ".join(parts))
+    st.progress(step / len(STEPS))
+
+
+def _nav(step: int, ready: bool, hint: str = "Answer the question above to continue.") -> None:
+    with st.container(horizontal=True):
+        st.button(
+            t("← Back"), key=f"tqb_back_{step}", width="stretch",
+            on_click=_go, args=(step - 1,),
+        )
+        label = t("Review my order →") if step == 4 else t("Next step →")
+        st.button(
+            label, key=f"tqb_next_{step}", type="primary", width="stretch",
+            disabled=not ready, on_click=_go, args=(step + 1,),
+        )
+    if not ready:
+        st.caption(t(hint))
+
+
+def _yes_no(key: str, question: str, options: dict[str, str]) -> str | None:
+    return st.segmented_control(
+        t(question), list(options), key=key,
+        format_func=lambda option: t(options[option]),
+        width="stretch",
     )
-
-
-def _progress(node: str) -> None:
-    stage = _stage_index(node)
-    st.progress(stage / 5, text=t("Quest progress: step {n} of 5", n=min(stage, 5)))
-
-
-def _choice_row(options: list[tuple[str, str, str]]) -> None:
-    cols = st.columns(len(options))
-    for col, (label, node, key) in zip(cols, options):
-        with col:
-            if st.button(t(label), key=key, width="stretch"):
-                _go(node)
 
 
 def render_trade_quest() -> None:
-    state = _state()
-    node = state["node"]
+    _keep_answers()
+    step = _quest().get("step", 0)
 
     st.markdown(
         f"""
         <div class="hero">
-          <div class="eyebrow">{t("GAME · BEFORE YOU CLICK BUY")}</div>
+          <div class="eyebrow">{t("PRACTICE GAME · ABOUT 3 MINUTES")}</div>
           <h1>{t("Trade Quest")}</h1>
-          <p>{t("Walk through the same questions a careful beginner should ask before placing an order. Each choice opens a short explanation and a plain-language word card.")}</p>
+          <p>{t("Five quick checks before your first order. Answer each one to unlock the next.")}</p>
         </div>
         """,
         unsafe_allow_html=True,
     )
-    _disclaimer()
-    _progress(node)
+    st.caption(
+        ":material/verified_user: "
+        + t("Student learning project · not a licensed broker or adviser · no real order is ever sent.")
+    )
 
-    if node == "intro":
+    if step <= 0:
         _render_intro()
-    elif node == "q1":
-        _render_q1()
-    elif node == "setup_account":
-        _render_setup_account()
-    elif node == "practice_tip":
-        _render_practice_tip()
-    elif node == "q2":
-        _render_q2()
-    elif node == "research_pause":
-        _render_research_pause()
-    elif node == "q3":
-        _render_q3()
-    elif node == "plan_pause":
-        _render_plan_pause()
-    elif node == "q4":
-        _render_q4()
-    elif node == "order_detail":
-        _render_order_detail()
-    elif node == "q5":
-        _render_q5()
-    elif node == "submitted":
-        _render_submitted()
+    elif step >= 6:
+        _render_done()
     else:
-        _render_intro()
-
-    st.caption(t("Replay any time. Your answers stay in this browser session only."))
+        _stepper(step)
+        with st.container(border=True):
+            {1: _step_account, 2: _step_research, 3: _step_plan, 4: _step_order, 5: _step_confirm}[step]()
 
 
 def _render_intro() -> None:
-    st.subheader(t("Your mission"))
-    st.write(
-        t(
-            "Pretend you are about to place a first practice order. The game will "
-            "stop you if a step is missing — that pause is the lesson."
+    with st.container(border=True):
+        st.markdown(f"#### {t('How it works')}")
+        st.write(t("You are about to buy a practice share called Demo Co (DEMO). Before the order goes in, a careful beginner checks five things:"))
+        for index, name in enumerate(STEPS, start=1):
+            st.markdown(f"**{index}. {t(name)}** — {t(_INTRO_LINES[name])}")
+        st.caption(t("If something is missing, the game shows you what to do right there. Your answers are kept if you go back."))
+        st.button(
+            t("Start the quest"), key="tqb_start", type="primary", width="stretch",
+            icon=":material/play_arrow:", on_click=_go, args=(1,),
         )
+
+
+_INTRO_LINES = {
+    "Account": "Do you have an account with a regulated broker?",
+    "Research": "Do you know what the company does?",
+    "Plan": "How long will you hold, and how much can you lose?",
+    "Order type": "Fast, price-controlled or automatic?",
+    "Confirm": "One last look before you submit.",
+}
+
+
+def _step_account() -> None:
+    answer = _yes_no(
+        "tq_account",
+        "Do you have a brokerage account with a regulated broker?",
+        {"yes": "Yes, I have one", "no": "Not yet"},
     )
-    left, right = st.columns(2)
-    with left:
-        st.markdown("**" + t("You will practise") + "**")
-        st.write(t("1. Broker account readiness"))
-        st.write(t("2. Basic research on the company"))
-        st.write(t("3. A written trading plan"))
-        st.write(t("4. Choosing an order type"))
-        st.write(t("5. A final confirmation checklist"))
-    with right:
-        st.markdown("**" + t("You will not") + "**")
-        st.write(t("Connect to a real broker"))
-        st.write(t("Spend real money"))
-        st.write(t("Get a guaranteed profit"))
-        st.write(t("Receive personalised investment advice"))
-    if st.button(t("Start the quest"), key="tq_start", type="primary", width="stretch", icon=":material/play_arrow:"):
-        _go("q1")
+    st.caption(t("A brokerage account is the account you use to buy and sell shares. It is separate from your normal bank account."))
+    ready = answer == "yes"
+    if answer == "no":
+        st.markdown(f"**{t('No problem. Opening one usually takes these four steps — tick each one you understand:')}**")
+        items = [
+            ("tq_setup_broker", "Pick a regulated broker", "Check the firm on the official regulator list (SFC in Hong Kong, SEC / FINRA in the US)."),
+            ("tq_setup_kyc", "Prove your identity", "Upload ID and address proof. This is called KYC."),
+            ("tq_setup_bank", "Link your own bank account", "This is how money moves in and out."),
+            ("tq_setup_fees", "Read the fee list", "Commissions, currency conversion and other charges all reduce your return."),
+        ]
+        ready = all([st.checkbox(t(label), key=key, help=t(tip)) for key, label, tip in items])
+    if answer:
+        st.info(t("Tip: practise first with a simulator (paper trading) or a very small amount."), icon=":material/lightbulb:")
+    _words(
+        ("Regulated broker", "a firm licensed to handle client orders. Always verify it on the regulator's own website."),
+        ("KYC (Know Your Customer)", "the identity check a broker must do before opening your account."),
+        ("Paper trading", "practising with pretend money, usually with real prices."),
+    )
+    _nav(1, ready, "Tick all four items to continue." if answer == "no" else "Answer the question above to continue.")
 
 
-def _render_q1() -> None:
-    st.subheader(t("Step 1 · Do you already have a compliant brokerage account?"))
-    st.write(
-        t(
-            "A brokerage account is an account at a firm that is allowed to take "
-            "stock orders for you. “Compliant” means the firm is regulated and you "
-            "have finished its identity checks."
+def _step_research() -> None:
+    answer = _yes_no(
+        "tq_research",
+        "How well do you know Demo Co?",
+        {"basic": "I know the basics", "none": "I haven't looked yet"},
+    )
+    st.caption(t("“The basics” means: what it sells, a recent piece of news, how the price has moved, and one risk."))
+    ready = answer == "basic"
+    if answer == "none":
+        st.markdown(f"**{t('Do a quick 10-minute check now. Tick each one when done:')}**")
+        items = [
+            ("tq_res_business", "What does the company sell, and to whom?"),
+            ("tq_res_news", "Read one recent official announcement or results report."),
+            ("tq_res_trend", "Look at the price chart: rising, falling or sideways?"),
+            ("tq_res_risk", "Write down one thing that could go wrong."),
+        ]
+        ready = all([st.checkbox(t(label), key=key) for key, label in items])
+        st.button(
+            t("Show me how in Lesson 04 (your quest is saved)"), key="tqb_lesson04",
+            type="tertiary", icon=":material/school:",
+            on_click=_open_page, args=("04 Researching a Company",),
         )
+    _words(
+        ("Announcement", "official news a listed company publishes, for example results or a big contract."),
+        ("Price trend", "the general direction of the price over weeks or months, not one day."),
     )
-    _word(
-        "Brokerage account",
-        "An account used to buy and sell stocks through a regulated firm. "
-        "It is not your everyday bank account, though the two can be linked.",
+    _nav(2, ready, "Tick all four items to continue." if answer == "none" else "Answer the question above to continue.")
+
+
+def _step_plan() -> None:
+    st.markdown(f"**{t('Write your plan in three answers.')}**")
+    st.caption(t("A plan is decided before you buy, so a bad day does not make the decision for you."))
+    hold = st.segmented_control(
+        t("1. How long do you plan to hold?"),
+        ["days", "weeks", "months", "years"], key="tq_plan_hold",
+        format_func=lambda option: t(option.capitalize()), width="stretch",
     )
-    _word(
-        "Regulated broker",
-        "A firm that is licensed to handle client orders in its market. "
-        "In Hong Kong, check the SFC public register. In the US, check SEC / FINRA. "
-        "Always verify on the official site, not from a chat-group link.",
+    loss = st.slider(
+        t("2. If it falls, at what loss will you sell?"),
+        min_value=1, max_value=50, step=1, format="%d%%", key="tq_plan_loss",
     )
-    _choice_row([
-        ("No — I need to set this up", "setup_account", "tq_q1_no"),
-        ("Yes — I already have one", "practice_tip", "tq_q1_yes"),
-    ])
-
-
-def _render_setup_account() -> None:
-    st.subheader(t("Set up the account first"))
-    st.write(t("Tick each item when you understand it. This is a rehearsal, not an application form."))
-    items = [
-        ("tq_setup_broker", t("Choose a regulated broker"), t("Look up the firm on the official regulator website.")),
-        ("tq_setup_kyc", t("Open an account and complete identity verification"), t("This KYC step is how the firm checks you are a real person.")),
-        ("tq_setup_bank", t("Link your bank account"), t("This is how cash moves in and out. Only use your own account.")),
-        ("tq_setup_fees", t("Understand the fee structure"), t("Commissions, spreads, FX fees and inactivity fees all reduce your result.")),
-    ]
-    ready = True
-    for key, label, help_text in items:
-        checked = st.checkbox(label, key=key, help=help_text)
-        ready = ready and bool(checked)
-    _word("KYC", "Know Your Customer: the identity documents a regulated firm must collect before it can open an account.")
-    _word("Fee structure", "The list of charges the broker takes. A $0 commission can still hide a wide bid-ask spread or FX cost.")
-    if st.button(t("I have reviewed these steps"), key="tq_setup_next", type="primary", width="stretch", disabled=not ready):
-        _go("practice_tip")
-    if st.button(t("Back"), key="tq_setup_back"):
-        _go("q1")
-
-
-def _render_practice_tip() -> None:
-    st.subheader(t("Tip · Practise before you use real size"))
-    st.success(
-        t(
-            "A simulator, a paper-trading account, or a very small first order "
-            "lets you see how fills, fees and emotions feel — without risking money you cannot afford to lose."
-        ),
-        icon=":material/school:",
+    st.caption(t("On a $1,000 purchase, a {pct}% loss is ${amount}.", pct=loss, amount=f"{loss * 10:,}"))
+    why = st.text_input(
+        t("3. In one sentence, why are you buying?"), key="tq_plan_why",
+        placeholder=t("e.g. I want to practise a small first order in a company I researched."),
     )
-    _word(
-        "Simulator / paper trading",
-        "A practice mode that uses live or delayed prices but no real money. "
-        "Fills can look cleaner than in a real market, so treat it as rehearsal, not proof.",
+    _words(
+        ("Holding period", "how long you intend to keep the shares."),
+        ("Stop-loss level", "the loss at which you have decided in advance to sell."),
     )
-    if st.button(t("Continue to research"), key="tq_tip_next", type="primary", width="stretch"):
-        _go("q2")
+    _nav(3, bool(hold) and bool(why.strip()), "Pick a holding period and write one sentence to continue.")
 
 
-def _render_q2() -> None:
-    st.subheader(t("Step 2 · Have you done some basic research on this stock?"))
-    st.write(t("At minimum: what the company does, recent news, the general price trend, and a few official facts."))
-    _word(
-        "Basic research",
-        "A short, evidence-based picture: the business model, latest results or news, "
-        "and where the price has been. It is not a hot tip and it is not a full valuation.",
+def _step_order() -> None:
+    st.markdown(f"**{t('Demo Co last traded at ${price:.2f}. How do you want to buy?', price=LAST_PRICE)}**")
+    choice = st.segmented_control(
+        t("Order type"), list(ORDER_INFO), key="tq_order",
+        format_func=lambda option: t(ORDER_INFO[option][0]), width="stretch",
+        label_visibility="collapsed",
     )
-    col_a, col_b = st.columns(2)
-    with col_a:
-        if st.button(t("Not at all — I should review first"), key="tq_q2_no", width="stretch"):
-            _go("research_pause")
-    with col_b:
-        if st.button(t("Somewhat familiar"), key="tq_q2_yes", type="primary", width="stretch"):
-            _go("q3")
-
-
-def _render_research_pause() -> None:
-    st.subheader(t("Pause · Gather a few facts, then come back"))
-    st.warning(
-        t(
-            "Buying a name you cannot describe is guessing. Open Lesson 04 to practise "
-            "reading a company, then return to this quest."
-        )
+    if choice:
+        _, what, good, watch = ORDER_INFO[choice]
+        st.write(t(what))
+        good_col, watch_col = st.columns(2)
+        good_col.success(t(good), icon=":material/thumb_up:")
+        watch_col.warning(t(watch), icon=":material/visibility:")
+        if choice == "limit":
+            st.number_input(t("Your limit price ($)"), min_value=1.0, step=0.5, format="%.2f", key="tq_limit_price")
+        elif choice == "stop":
+            st.number_input(t("Trigger price ($)"), min_value=1.0, step=0.5, format="%.2f", key="tq_stop_price")
+    _words(
+        ("Slippage", "the gap between the price you expected and the price you actually got."),
+        ("Bid / ask", "the best price buyers offer (bid) and sellers want (ask). Buying now usually pays the ask."),
     )
-    st.write(t("A 10-minute review can include:"))
-    st.write(t("• What the company sells"))
-    st.write(t("• One recent official announcement"))
-    st.write(t("• Whether the price has been rising, falling or moving sideways"))
-    st.write(t("• One risk you still do not understand"))
-    if st.button(t("Open Lesson 04 · Researching a Company"), key="tq_open_l04", type="primary", width="stretch"):
-        _open_lesson("04 Researching a Company")
-    if st.button(t("I have reviewed — continue"), key="tq_research_continue", width="stretch"):
-        _go("q3")
-    if st.button(t("Back"), key="tq_research_back"):
-        _go("q2")
+    _nav(4, bool(choice), "Choose an order type to continue.")
 
 
-def _render_q3() -> None:
-    st.subheader(t("Step 3 · Have you clearly thought through your trading plan?"))
-    st.write(t("Write three things: what you might buy, how long you can hold, and the largest loss you can accept."))
-    _word(
-        "Trading plan",
-        "A short written rule made before you click buy. It names the idea, the holding period, "
-        "and the loss you will not exceed. A plan is not a prediction.",
-    )
-    col_a, col_b = st.columns(2)
-    with col_a:
-        if st.button(t("Not yet — I should write it down"), key="tq_q3_no", width="stretch"):
-            _go("plan_pause")
-    with col_b:
-        if st.button(t("Yes — I have a plan"), key="tq_q3_yes", type="primary", width="stretch"):
-            _go("q4")
+def _ticket() -> tuple[str, str, float]:
+    choice = st.session_state.get("tq_order") or "market"
+    name = t(ORDER_INFO[choice][0])
+    if choice == "limit":
+        price = float(st.session_state["tq_limit_price"])
+        condition = t("Only at ${p:.2f} or lower", p=price)
+    elif choice == "stop":
+        price = float(st.session_state["tq_stop_price"])
+        condition = t("Sends when price reaches ${p:.2f}", p=price)
+    else:
+        price = LAST_PRICE
+        condition = t("Best available now (about ${p:.2f})", p=price)
+    return name, condition, price
 
 
-def _render_plan_pause() -> None:
-    st.subheader(t("Write a one-screen plan"))
-    st.write(t("Keep it plain. If you cannot write it, you are not ready to click buy."))
-    plan = st.text_area(
-        t("My practice plan"),
-        key="tq_plan_box",
-        height=140,
-        placeholder=t("Example: I am practising a buy of Demo Co for learning only. I will hold at most 1 month. I will stop if I am down 10%."),
-    )
-    _state()["plan_text"] = plan or ""
-    enough = len((plan or "").strip()) >= 20
-    if st.button(t("Save plan and continue"), key="tq_plan_next", type="primary", width="stretch", disabled=not enough):
-        _go("q4")
-    if st.button(t("Back"), key="tq_plan_back"):
-        _go("q3")
-
-
-def _render_q4() -> None:
-    st.subheader(t("Step 4 · Which order type do you want to use?"))
-    st.write(t("An order type is the instruction you give the broker about speed versus price control."))
-    _word(
-        "Order type",
-        "The rule that tells a broker how to handle your instruction. Common beginner types are market, limit and some conditional orders.",
-    )
-    c1, c2, c3 = st.columns(3)
-    with c1:
-        st.markdown("**" + t("Market order") + "**")
-        st.caption(t("Execute immediately at the current market price. Fast, but the fill can differ from the last price you saw."))
-        if st.button(t("Choose market order"), key="tq_ord_mkt", width="stretch"):
-            _go("order_detail", order_type="market")
-    with c2:
-        st.markdown("**" + t("Limit order") + "**")
-        st.caption(t("Set your own price. It only executes at that price or better — and it may never execute."))
-        if st.button(t("Choose limit order"), key="tq_ord_lmt", width="stretch"):
-            _go("order_detail", order_type="limit")
-    with c3:
-        st.markdown("**" + t("Other conditional orders") + "**")
-        st.caption(t("Automatic buy/sell rules such as a stop. Triggers are not a promised fill price."))
-        if st.button(t("Choose a conditional order"), key="tq_ord_stp", width="stretch"):
-            _go("order_detail", order_type="stop")
-
-
-def _render_order_detail() -> None:
-    kind = _state().get("order_type") or "market"
-    titles = {
-        "market": "Market order",
-        "limit": "Limit order",
-        "stop": "Conditional / stop order",
-    }
-    bodies = {
-        "market": "A market order tries to fill now. In a quiet or fast market, the actual price can be worse than the last printed trade. That gap is called slippage.",
-        "limit": "A limit order waits for your price. You control the worst price you will accept. The cost is that the order may sit unfilled.",
-        "stop": "A stop or stop-limit order waits for a trigger, then becomes a market or limit order. The trigger is not a guaranteed execution price.",
-    }
-    st.subheader(t(titles[kind]))
-    st.write(t(bodies[kind]))
-    _word("Slippage", "The difference between the price you expected and the price you actually got. It is more likely in fast or thin markets.")
-    _word(
-        "Bid-ask spread",
-        "The gap between the highest price a buyer is offering (bid) and the lowest price a seller is asking (ask). Crossing the spread is a cost.",
-    )
-    if st.button(t("Continue to final confirmation"), key="tq_order_next", type="primary", width="stretch"):
-        _go("q5")
-    if st.button(t("Pick a different order type"), key="tq_order_back"):
-        _go("q4")
-
-
-def _render_q5() -> None:
-    st.subheader(t("Step 5 · Final confirmation before submitting"))
-    st.write(t("This is a practice ticket for a fictional share called Demo Co. Nothing is sent."))
-    kind = _state().get("order_type") or "market"
-    kind_label = {"market": "Market order", "limit": "Limit order", "stop": "Conditional / stop order"}[kind]
+def _step_confirm() -> None:
+    name, condition, price = _ticket()
+    st.markdown(f"**{t('Your practice order ticket')}**")
+    qty = st.number_input(t("Quantity (shares)"), min_value=1, max_value=1000, step=1, key="tq_qty")
+    amount = qty * price
+    loss_pct = st.session_state.get("tq_plan_loss", 10)
     a, b, c = st.columns(3)
-    a.metric(t("Practice symbol"), "DEMO")
-    b.metric(t("Side"), t("Buy"))
-    c.metric(t("Order type"), t(kind_label))
+    a.metric(t("Buy"), f"{qty} × DEMO")
+    b.metric(t("Order type"), name)
+    c.metric(t("Estimated cost"), f"${amount + FEE_PER_ORDER:,.2f}")
+    st.caption(
+        t("Price: {condition} · Fee: ${fee:.2f} · Your planned maximum loss: {pct}% ≈ ${loss:,.2f}",
+          condition=condition, fee=FEE_PER_ORDER, pct=loss_pct, loss=amount * loss_pct / 100)
+    )
+    st.markdown(f"**{t('Tick each check before submitting:')}**")
     checks = [
-        ("tq_cf_side", t("The buy/sell direction is correct")),
-        ("tq_cf_qty", t("The quantity is correct")),
-        ("tq_cf_price", t("The price condition is acceptable")),
-        ("tq_cf_fees", t("The estimated amount and fees are clear")),
-        ("tq_cf_loss", t("The potential loss is within my acceptable range")),
+        ("tq_cf_side", "I am buying, not selling."),
+        ("tq_cf_qty", "The number of shares is what I meant."),
+        ("tq_cf_price", "I am fine with the price condition."),
+        ("tq_cf_fees", "I understand the total cost including the fee."),
+        ("tq_cf_loss", "I can afford to lose my planned maximum loss."),
     ]
-    ready = True
-    for key, label in checks:
-        ready = bool(st.checkbox(label, key=key)) and ready
-    col_a, col_b = st.columns(2)
-    with col_a:
-        if st.button(t("Issues found — modify"), key="tq_cf_back", width="stretch"):
-            _go("q4")
-    with col_b:
-        if st.button(t("All good — submit practice order"), key="tq_cf_submit", type="primary", width="stretch", disabled=not ready):
-            completed = set(st.session_state.get("completed_lessons", []))
-            completed.add("Trade Quest")
-            st.session_state["completed_lessons"] = sorted(completed)
-            _go("submitted")
+    ready = all([st.checkbox(t(label), key=key) for key, label in checks])
+    with st.container(horizontal=True):
+        st.button(t("← Change the order"), key="tqb_back_5", width="stretch", on_click=_go, args=(4,))
+        st.button(
+            t("Submit practice order"), key="tqb_submit", type="primary", width="stretch",
+            icon=":material/send:", disabled=not ready, on_click=_submit,
+        )
+    if not ready:
+        st.caption(t("Tick all five checks to submit. Found a problem? Go back and change it."))
 
 
-def _render_submitted() -> None:
+def _render_done() -> None:
     if not st.session_state.get("tq_celebrated"):
         st.balloons()
         st.session_state["tq_celebrated"] = True
-    st.success(
-        t("Practice order recorded. No broker was contacted and no money moved."),
-        icon=":material/check_circle:",
-    )
-    st.subheader(t("What this game was for"))
-    st.write(
-        t(
-            "The point is the pause. A regulated account, a few facts, a written plan, "
-            "an order type you can explain, and a last look at size and loss — that is the beginner habit."
-        )
-    )
-    st.write(t("If a step felt unclear, open the matching lesson rather than repeating the click."))
-    a, b, c = st.columns(3)
-    with a:
-        if st.button(t("Replay the quest"), key="tq_replay", width="stretch"):
-            _reset()
-    with b:
-        if st.button(t("Open Lesson 03 · How Orders Work"), key="tq_to_l03", width="stretch"):
-            _open_lesson("03 How Orders Work")
-    with c:
-        if st.button(t("Back to Learning Home"), key="tq_to_home", width="stretch"):
-            _open_lesson("Learning Home")
+    st.progress(1.0)
+    with st.container(border=True):
+        st.success(t("Practice order submitted. No broker was contacted and no money moved."), icon=":material/check_circle:")
+        name, condition, price = _ticket()
+        qty = st.session_state.get("tq_qty", 10)
+        st.markdown(f"**{t('You checked all five steps:')}**")
+        for name_step in STEPS:
+            st.markdown(f":green[:material/check_circle:] {t(name_step)}")
+        st.caption(t("Order: buy {qty} × DEMO · {name} · {condition}", qty=qty, name=name, condition=condition))
+        st.write(t("In real life, pausing for these five checks is the habit that protects beginners most."))
+        with st.container(horizontal=True):
+            st.button(t("Play again"), key="tqb_replay", width="stretch", icon=":material/replay:", on_click=_restart)
+            st.button(
+                t("Back to Learning Home"), key="tqb_home", type="primary", width="stretch",
+                on_click=_open_page, args=("Learning Home",),
+            )

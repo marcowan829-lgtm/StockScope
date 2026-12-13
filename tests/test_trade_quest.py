@@ -1,4 +1,4 @@
-"""Trade Quest is a Learn-only branching game; it never touches live market pages."""
+"""Trade Quest is a Learn-only step-by-step game; it never touches live market pages."""
 import sys
 
 from streamlit.testing.v1 import AppTest
@@ -18,65 +18,91 @@ def _open_quest():
     return app
 
 
-def test_trade_quest_intro_renders_disclaimer_and_start():
+def _step(app):
+    return app.session_state["trade_quest"]["step"]
+
+
+def test_intro_shows_disclaimer_and_start():
     app = _open_quest()
     markdown = "\n".join(item.value for item in app.markdown)
     assert "<h1>Trade Quest</h1>" in markdown
-    assert "student learning project" in " ".join(
-        item.value for item in app.info
-    ).lower() or any("student" in (item.value or "").lower() for item in app.info)
-    assert app.button(key="tq_start")
-    assert app.session_state["nav"] != "Home" if "nav" in app.session_state else True
+    assert any("not a licensed broker" in item.value for item in app.caption)
+    assert app.button(key="tqb_start")
 
 
-def test_trade_quest_happy_path_records_a_practice_order():
+def test_next_stays_locked_until_the_question_is_answered():
     app = _open_quest()
-    app.button(key="tq_start").click().run()
+    app.button(key="tqb_start").click().run()
+    assert _step(app) == 1
+    assert app.button(key="tqb_next_1").disabled
+    app.segmented_control(key="tq_account").set_value("no").run()
     assert_clean(app)
-    app.button(key="tq_q1_yes").click().run()
-    app.button(key="tq_tip_next").click().run()
-    app.button(key="tq_q2_yes").click().run()
-    app.button(key="tq_q3_yes").click().run()
-    app.button(key="tq_ord_mkt").click().run()
-    app.button(key="tq_order_next").click().run()
-    assert_clean(app)
-    for key in ("tq_cf_side", "tq_cf_qty", "tq_cf_price", "tq_cf_fees", "tq_cf_loss"):
-        app.checkbox(key=key).check()
-    app.run()
-    assert_clean(app)
-    app.button(key="tq_cf_submit").click().run()
-    assert_clean(app)
-    assert "Trade Quest" in app.session_state["completed_lessons"]
-    assert app.session_state["trade_quest"]["node"] == "submitted"
-    assert any("Practice order recorded" in (item.value or "") for item in app.success)
-
-
-def test_trade_quest_no_account_branch_requires_setup_checks():
-    app = _open_quest()
-    app.button(key="tq_start").click().run()
-    app.button(key="tq_q1_no").click().run()
-    assert_clean(app)
-    assert app.button(key="tq_setup_next").disabled
+    assert app.button(key="tqb_next_1").disabled
     for key in ("tq_setup_broker", "tq_setup_kyc", "tq_setup_bank", "tq_setup_fees"):
         app.checkbox(key=key).check()
     app.run()
-    assert_clean(app)
-    assert not app.button(key="tq_setup_next").disabled
-    app.button(key="tq_setup_next").click().run()
-    assert_clean(app)
-    assert app.button(key="tq_tip_next")
+    assert not app.button(key="tqb_next_1").disabled
 
 
-def test_trade_quest_research_pause_can_continue():
+def test_full_quest_records_a_practice_order():
     app = _open_quest()
-    app.button(key="tq_start").click().run()
-    app.button(key="tq_q1_yes").click().run()
-    app.button(key="tq_tip_next").click().run()
-    app.button(key="tq_q2_no").click().run()
+    app.button(key="tqb_start").click().run()
+    app.segmented_control(key="tq_account").set_value("yes").run()
+    app.button(key="tqb_next_1").click().run()
+    assert _step(app) == 2
+
+    app.segmented_control(key="tq_research").set_value("none").run()
+    assert app.button(key="tqb_next_2").disabled
+    for key in ("tq_res_business", "tq_res_news", "tq_res_trend", "tq_res_risk"):
+        app.checkbox(key=key).check()
+    app.run()
+    app.button(key="tqb_next_2").click().run()
+    assert _step(app) == 3
+
+    app.segmented_control(key="tq_plan_hold").set_value("months").run()
+    app.text_input(key="tq_plan_why").input("Practise a first small order.").run()
+    app.button(key="tqb_next_3").click().run()
+    assert _step(app) == 4
+
+    app.segmented_control(key="tq_order").set_value("limit").run()
     assert_clean(app)
-    app.button(key="tq_research_continue").click().run()
+    app.button(key="tqb_next_4").click().run()
+    assert _step(app) == 5
     assert_clean(app)
-    assert app.button(key="tq_q3_yes")
+
+    assert app.button(key="tqb_submit").disabled
+    for key in ("tq_cf_side", "tq_cf_qty", "tq_cf_price", "tq_cf_fees", "tq_cf_loss"):
+        app.checkbox(key=key).check()
+    app.run()
+    app.button(key="tqb_submit").click().run()
+    assert_clean(app)
+    assert _step(app) == 6
+    assert "Trade Quest" in app.session_state["completed_lessons"]
+    assert any("Practice order submitted" in item.value for item in app.success)
+
+
+def test_going_back_keeps_earlier_answers():
+    app = _open_quest()
+    app.button(key="tqb_start").click().run()
+    app.segmented_control(key="tq_account").set_value("yes").run()
+    app.button(key="tqb_next_1").click().run()
+    app.button(key="tqb_back_2").click().run()
+    assert_clean(app)
+    assert _step(app) == 1
+    assert app.segmented_control(key="tq_account").value == "yes"
+    assert not app.button(key="tqb_next_1").disabled
+
+
+def test_lesson_link_keeps_quest_progress():
+    app = _open_quest()
+    app.button(key="tqb_start").click().run()
+    app.segmented_control(key="tq_account").set_value("yes").run()
+    app.button(key="tqb_next_1").click().run()
+    app.segmented_control(key="tq_research").set_value("none").run()
+    app.button(key="tqb_lesson04").click().run()
+    assert_clean(app)
+    assert app.session_state["main_nav"] == "04 Researching a Company"
+    assert _step(app) == 2
 
 
 def test_home_and_orders_lesson_open_trade_quest():
@@ -106,13 +132,11 @@ def test_embedded_learn_imports_trade_quest_from_the_learn_folder():
     assert app.button(key="home_open_trade_quest")
 
 
-def test_trade_quest_drawer_opens_from_dashboard_without_changing_markets():
+def test_study_path_opens_trade_quest_without_changing_markets():
     app = AppTest.from_file(str(ROOT / "dashboard/app.py"), default_timeout=45).run()
     assert_clean(app)
-    assert app.pills(key="nav_pills").options == [
-        "Home", "Market Overview", "Screener", "Stock Research",
-    ]
     app.button(key="open_study_path").click().run()
+    assert app.button(key="study_lesson_6").label.endswith("Trade Quest")
     app.button(key="study_lesson_6").click().run()
     assert_clean(app)
     assert app.session_state["nav"] == "Lesson"
@@ -122,7 +146,6 @@ def test_trade_quest_drawer_opens_from_dashboard_without_changing_markets():
     app.button(key="back_to_markets").click().run()
     assert_clean(app)
     assert app.session_state["nav"] == "Home"
-    assert app.pills(key="nav_pills").value == "Home"
     assert app.pills(key="nav_pills").options == [
         "Home", "Market Overview", "Screener", "Stock Research",
     ]
