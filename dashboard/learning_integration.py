@@ -13,6 +13,7 @@ COURSE_PAGES = [
     ("02A Candlestick Patterns", "Candlestick Patterns", "15–25 min"),
     ("02B Technical Indicators", "Technical Indicators", "25–35 min"),
     ("03 How Orders Work", "How Orders Work", "8–10 min"),
+    ("Trade Quest", "Trade Quest", "5-step game"),
     ("04 Researching a Company", "Researching a Company", "15–20 min"),
     ("05 Why Stock Prices Move", "Why Stock Prices Move", "6–8 min"),
     ("06 Risk & Investor Protection", "Risk & Investor Protection", "6–8 min"),
@@ -20,6 +21,17 @@ COURSE_PAGES = [
     ("Final Quiz", "Final Quiz", "24 questions"),
     ("Data & Methods", "Data & Methods", "Sources & downloads"),
 ]
+
+CORE_LESSON_NAMES = {
+    "Stock Market Basics",
+    "Reading Stock Charts",
+    "Candlestick Patterns",
+    "Technical Indicators",
+    "How Orders Work",
+    "Researching a Company",
+    "Why Stock Prices Move",
+    "Risk & Investor Protection",
+}
 
 
 def open_lesson(page: str) -> None:
@@ -51,8 +63,8 @@ def show_study_path() -> None:
         unsafe_allow_html=True,
     )
     completed = set(st.session_state.get("completed_lessons", []))
-    done = sum(name in completed for _, name, _ in COURSE_PAGES[1:9])
-    st.progress(done / 8, text=t("{done} of 8 lessons completed", done=done))
+    done = sum(name in completed for name in CORE_LESSON_NAMES)
+    st.progress(done / len(CORE_LESSON_NAMES), text=t("{done} of 8 lessons completed", done=done))
     for index, (page, name, duration) in enumerate(COURSE_PAGES):
         mark = "✓" if name in completed else "○"
         if st.button(f"{mark}  {t(page)}", key=f"study_lesson_{index}", width="stretch", help=t(duration),

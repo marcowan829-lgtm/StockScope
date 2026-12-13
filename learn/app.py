@@ -17,13 +17,16 @@ import yfinance as yf
 
 
 def _bootstrap_i18n() -> None:
+    learn_dir = str(Path(__file__).resolve().parent)
     dashboard_dir = str(Path(__file__).resolve().parents[1] / "dashboard")
-    if dashboard_dir not in sys.path:
-        sys.path.insert(0, dashboard_dir)
+    for extra in (dashboard_dir, learn_dir):
+        if extra not in sys.path:
+            sys.path.insert(0, extra)
 
 
 _bootstrap_i18n()
 from i18n import init_language, lang_key, peek_lang, plotly_font, render_language_toggle, t
+from trade_quest import render_trade_quest
 
 
 # ============================================================
@@ -2290,6 +2293,7 @@ PAGES = [
     '02A Candlestick Patterns',
     '02B Technical Indicators',
     '03 How Orders Work',
+    'Trade Quest',
     '04 Researching a Company',
     '05 Why Stock Prices Move',
     '06 Risk & Investor Protection',
@@ -2398,6 +2402,20 @@ if chosen_page == 'Learning Home':
             info_card(icon, title, body)
     st.write("")
     completed = set(st.session_state["completed_lessons"])
+
+    section_heading(
+        "TRADE QUEST",
+        'A five-step game before you click buy',
+        'Practise the same checks a careful beginner should make: brokerage account, research, a written plan, order type, then a last look. Word cards explain new terms. No real order is sent.',
+    )
+    with st.container(key="home_trade_quest"):
+        info_card(
+            "🎮",
+            'Play Trade Quest',
+            'Branching choices, a simulated Demo Co practice ticket, and a pause whenever a step is missing. This is a teaching game, not a broker.',
+            'Interactive game',
+        )
+        st.button(t('Play Trade Quest →'), key="home_open_trade_quest", width="stretch", type="primary", on_click=nav_to, args=('Trade Quest',))
 
     st.write("")
     section_heading("REAL-WORLD CHALLENGE", 'Historical Market Challenge', 'Read real historical prices, make your own judgement, then reveal what happened. This exercise does not show that indicators can reliably predict prices.')
@@ -3186,7 +3204,17 @@ Some brokers offer **stop-limit orders**, which may remain unfilled in a fast ma
 """))
     st.markdown(t('<div class="warning-callout">This page does not connect to a broker or place real orders. For actual order choices, execution rules and fees, use your regulated broker’s current documents.</div>'), unsafe_allow_html=True)
     investment_scenario_card('How Orders Work')
-    next_lesson_button('03 How Orders Work', "finish_trade_mechanics")
+    play_col, next_col = st.columns(2)
+    with play_col:
+        if st.button(t('Play Trade Quest →'), key="play_trade_quest_from_orders", width="stretch"):
+            leave_lesson('03 How Orders Work')
+            nav_to('Trade Quest')
+    with next_col:
+        next_lesson_button('03 How Orders Work', "finish_trade_mechanics")
+
+
+elif chosen_page == 'Trade Quest':
+    render_trade_quest()
 
 
 # ============================================================
