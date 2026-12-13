@@ -2155,6 +2155,164 @@ def investment_scenario_card(lesson_key: str) -> None:
                     st.rerun()
 
 
+def practice_challenge_page() -> None:
+    """One hub for every practice game: Trade Quest plus eight market levels."""
+    state = _ensure_portfolio()
+    lesson_keys = list(INVEST_SCENARIOS.keys())
+    settled = state["decisions"]
+    quest_done = "Trade Quest" in set(st.session_state.get("completed_lessons", []))
+    first_unsettled = next((lesson for lesson in lesson_keys if lesson not in settled), None)
+    active_lesson = st.session_state.get("practice_active_lesson")
+    if active_lesson not in lesson_keys:
+        active_lesson = first_unsettled if quest_done else None
+
+    hero(
+        'Practice Challenge | Nine levels, one run',
+        'Start by practising how a first order works. Then clear eight dated market calls, one after another. Each settled call unlocks the next level.',
+        "CHALLENGE MODE · LEVELS",
+    )
+
+    cleared = int(quest_done) + len(settled)
+    total = 1 + len(lesson_keys)
+    profitable = sum(1 for record in settled.values() if record.get("pnl", 0) > 0)
+    losses = sum(1 for record in settled.values() if record.get("pnl", 0) < 0)
+    metrics = st.columns(4)
+    metrics[0].metric(t("Levels cleared"), f"{cleared}/{total}")
+    metrics[1].metric(t("Virtual cash"), format_money(state["cash"]))
+    metrics[2].metric(t("Profitable calls"), profitable)
+    metrics[3].metric(t("Careful misses"), losses)
+    st.progress(cleared / total, text=t("Challenge progress: {pct}%", pct=round(cleared / total * 100)))
+    st.caption(t("Student learning project · virtual money only · no real order is sent."))
+
+    section_heading(
+        "LEVEL MAP",
+        t("Clear levels in order"),
+        t("Level 0 is the pre-trade checklist. Levels 1–8 are the eight “Put it to work” market events. Locked levels stay closed until you clear the one before them."),
+    )
+
+    grid = st.grid(3, gap="small")
+    with grid:
+        with st.container(border=True):
+            if quest_done:
+                icon, status = ":material/check_circle:", t("Cleared")
+            else:
+                icon, status = ":material/play_arrow:", t("Current level")
+            st.markdown(f"**{icon} {t('LEVEL')} 0**")
+            st.markdown(f"**{t('Trade Quest')}**")
+            st.caption(t("Open an account and place a practice order."))
+            st.caption(status)
+            st.button(
+                t("Review level") if quest_done else t("Play level"),
+                key="practice_level_0", width="stretch",
+                on_click=nav_to, args=("Trade Quest",),
+            )
+
+        for lesson_key in lesson_keys:
+            scenario = INVEST_SCENARIOS[lesson_key]
+            is_settled = lesson_key in settled
+            previous_cleared = quest_done if lesson_key == lesson_keys[0] else lesson_keys[lesson_keys.index(lesson_key) - 1] in settled
+            can_open = is_settled or (previous_cleared and lesson_key == first_unsettled)
+            with st.container(border=True):
+                if is_settled:
+                    icon, status = ":material/check_circle:", t("Cleared")
+                elif can_open:
+                    icon, status = ":material/play_arrow:", t("Current level")
+                else:
+                    icon, status = ":material/lock:", t("Locked")
+                st.markdown(f"**{icon} {t('LEVEL')} {scenario['no']}**")
+                st.markdown(f"**{t(lesson_key)}**")
+                st.caption(t(scenario["window"]))
+                st.caption(status)
+                if is_settled:
+                    record = settled[lesson_key]
+                    st.metric(t("Profit / loss"), _signed_money(record["pnl"]))
+                if st.button(
+                    t("Review level") if is_settled else t("Play level"),
+                    key=f"practice_level_{scenario['no']}",
+                    width="stretch",
+                    disabled=not can_open,
+                ):
+                    st.session_state["practice_active_lesson"] = lesson_key
+                    st.rerun()
+
+    if not quest_done:
+        st.info(t("Clear Level 0 first. It walks through a brokerage account and a practice order, then unlocks the market levels."), icon=":material/flag:")
+        return
+
+    if first_unsettled is None and active_lesson is None:
+        with st.container(border=True):
+            st.success(t("Challenge complete"), icon=":material/emoji_events:")
+            st.write(t("You settled every level. Review the track record or reset the run and try a different path."))
+            st.button(t("Open portfolio review →"), key="practice_open_portfolio", width="stretch", on_click=nav_to, args=("Portfolio Review",))
+        return
+
+    if active_lesson is None:
+        return
+
+    scenario = INVEST_SCENARIOS[active_lesson]
+    record = settled.get(active_lesson)
+    st.write("")
+    section_heading("CURRENT CHALLENGE", f'{scenario["no"]} · {t(active_lesson)}', t(scenario["window"]))
+
+    with st.container(border=True):
+        st.markdown(f'**{t("The event")}:** {t(scenario["headline"])}')
+        st.markdown(escape_markdown_dollars(t(scenario["context"])))
+        st.caption(t("The result is based on real historical prices. This is a virtual learning exercise, not investment advice."))
+        chart = scenario.get("chart") or {}
+        if chart:
+            history = scenario_history(chart["ticker"], chart["decision"], chart["settle"])
+            decision_day = pd.Timestamp(chart["decision"])
+            before = history.loc[history["date"] <= decision_day].tail(120)
+            if not before.empty:
+                scenario_chart(before, chart["ticker"], decision_day, None, height=310)
+
+    if record:
+        st.write("")
+        section_heading("LEVEL RESULT", t("Your decision has been settled"), t("Use the debrief to connect the result with the lesson."))
+        result_cols = st.columns(3)
+        result_cols[0].metric(t("Return"), f'{record["return_pct"] * 100:+.1f}%')
+        result_cols[1].metric(t("Profit / loss"), _signed_money(record["pnl"]))
+        result_cols[2].metric(t("Capital after"), format_money(record["equity"]))
+        st.markdown(escape_markdown_dollars(t(scenario["debrief"])))
+        next_lesson = next((lesson for lesson in lesson_keys if lesson not in settled), None)
+        if next_lesson:
+            st.button(
+                t("Continue to the next level →"),
+                key="practice_continue",
+                width="stretch",
+                on_click=lambda lesson=next_lesson: st.session_state.update({"practice_active_lesson": lesson}),
+            )
+    else:
+        st.write("")
+        st.markdown(f'**{t("Your call")}:** {t(scenario["question"])}')
+        with st.form(f"practice_form_{scenario['no']}", border=False):
+            choice = st.radio(
+                t("Choose one option"),
+                list(range(len(scenario["options"]))),
+                index=None,
+                format_func=lambda i, opts=scenario["options"]: t(opts[i]["label"]),
+                key=f"practice_choice_{scenario['no']}",
+            )
+            submitted = st.form_submit_button(t("Lock the answer and settle"))
+        if submitted:
+            if choice is None:
+                st.warning(t("Choose one of the options first."))
+            else:
+                _settle_investment(active_lesson, choice)
+                st.session_state["practice_active_lesson"] = active_lesson
+                st.rerun()
+
+    if settled or quest_done:
+        st.write("")
+        with st.expander(t("Restart the whole challenge")):
+            st.caption(t("This resets all virtual decisions and returns the balance to $800,000. Trade Quest progress is kept."))
+            confirm = st.checkbox(t("I understand this clears the whole run"), key="practice_reset_confirm")
+            if st.button(t("Reset challenge"), key="practice_reset", disabled=not confirm):
+                _reset_portfolio()
+                st.session_state.pop("practice_active_lesson", None)
+                st.rerun()
+
+
 def portfolio_review_page() -> None:
     """Summary of every settled decision, with an equity curve and a reset."""
     state = _ensure_portfolio()
@@ -2294,6 +2452,7 @@ PAGES = [
     '02B Technical Indicators',
     '03 How Orders Work',
     'Trade Quest',
+    'Practice Challenge',
     '04 Researching a Company',
     '05 Why Stock Prices Move',
     '06 Risk & Investor Protection',
@@ -2416,6 +2575,14 @@ if chosen_page == 'Learning Home':
             'Interactive game',
         )
         st.button(t('Play Trade Quest →'), key="home_open_trade_quest", width="stretch", type="primary", on_click=nav_to, args=('Trade Quest',))
+    st.write("")
+    section_heading(
+        "PRACTICE CHALLENGE",
+        t("Nine levels in one challenge run"),
+        t("Clear Trade Quest, then eight dated market decisions. Each level unlocks the next."),
+    )
+    with st.container(key="home_practice_challenge"):
+        st.button(t("Enter challenge →"), key="home_open_practice_challenge", width="stretch", on_click=nav_to, args=("Practice Challenge",))
 
     st.write("")
     section_heading("REAL-WORLD CHALLENGE", 'Historical Market Challenge', 'Read real historical prices, make your own judgement, then reveal what happened. This exercise does not show that indicators can reliably predict prices.')
@@ -3204,17 +3371,25 @@ Some brokers offer **stop-limit orders**, which may remain unfilled in a fast ma
 """))
     st.markdown(t('<div class="warning-callout">This page does not connect to a broker or place real orders. For actual order choices, execution rules and fees, use your regulated broker’s current documents.</div>'), unsafe_allow_html=True)
     investment_scenario_card('How Orders Work')
-    play_col, next_col = st.columns(2)
+    play_col, challenge_col, next_col = st.columns(3)
     with play_col:
         if st.button(t('Play Trade Quest →'), key="play_trade_quest_from_orders", width="stretch"):
             leave_lesson('03 How Orders Work')
             nav_to('Trade Quest')
+    with challenge_col:
+        if st.button(t('Enter challenge →'), key="orders_open_practice_challenge", width="stretch"):
+            leave_lesson('03 How Orders Work')
+            nav_to('Practice Challenge')
     with next_col:
         next_lesson_button('03 How Orders Work', "finish_trade_mechanics")
 
 
 elif chosen_page == 'Trade Quest':
     render_trade_quest()
+
+
+elif chosen_page == 'Practice Challenge':
+    practice_challenge_page()
 
 
 # ============================================================

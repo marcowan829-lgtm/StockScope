@@ -364,6 +364,10 @@ def _render_done() -> None:
         with st.container(horizontal=True):
             st.button(t("Play again"), key="tqb_replay", width="stretch", icon=":material/replay:", on_click=_restart)
             st.button(
-                t("Back to Learning Home"), key="tqb_home", type="primary", width="stretch",
-                on_click=_open_page, args=("Learning Home",),
+                t("Continue to Practice Challenge"), key="tqb_to_challenge", type="primary", width="stretch",
+                on_click=_open_page, args=("Practice Challenge",),
             )
+        st.button(
+            t("Back to Learning Home"), key="tqb_home", width="stretch",
+            on_click=_open_page, args=("Learning Home",),
+        )

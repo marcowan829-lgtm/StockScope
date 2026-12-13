@@ -10,7 +10,7 @@ from conftest import ROOT
 PAGES = [
     "Learning Home", "01 Stock Market Basics", "02 Reading Stock Charts",
     "02A Candlestick Patterns", "02B Technical Indicators", "03 How Orders Work",
-    "Trade Quest", "04 Researching a Company", "05 Why Stock Prices Move",
+    "Trade Quest", "Practice Challenge", "04 Researching a Company", "05 Why Stock Prices Move",
     "06 Risk & Investor Protection", "Portfolio Review", "Final Quiz", "Data & Methods",
 ]
 
@@ -24,7 +24,7 @@ def test_drawer_opens_each_course_page_in_main_app(index, page):
     app = AppTest.from_file(str(ROOT / "dashboard/app.py"), default_timeout=45).run()
     app.button(key="open_study_path").click().run()
     assert_clean(app)
-    assert len([b for b in app.button if (b.key or "").startswith("study_lesson_")]) == 13
+    assert len([b for b in app.button if (b.key or "").startswith("study_lesson_")]) == 14
     app.button(key=f"study_lesson_{index}").click().run()
     assert_clean(app)
     assert app.session_state["nav"] == "Lesson"

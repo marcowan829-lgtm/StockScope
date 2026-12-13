@@ -132,6 +132,43 @@ def test_embedded_learn_imports_trade_quest_from_the_learn_folder():
     assert app.button(key="home_open_trade_quest")
 
 
+def test_home_gate_opens_account_and_trade_paths():
+    app = AppTest.from_file(str(ROOT / "dashboard/app.py"), default_timeout=45).run()
+    assert_clean(app)
+    assert app.button(key="home_gate_account")
+    assert app.button(key="home_gate_trade")
+    app.button(key="home_gate_account").click().run()
+    assert_clean(app)
+    assert app.session_state["nav"] == "Lesson"
+    assert app.session_state["main_nav"] == "Trade Quest"
+    app.button(key="back_to_markets").click().run()
+    app.button(key="home_gate_trade").click().run()
+    assert_clean(app)
+    assert app.session_state["nav"] == "Lesson"
+    assert app.session_state["main_nav"] == "Practice Challenge"
+    assert app.pills(key="nav_pills").options == [
+        "Home", "Market Overview", "Screener", "Stock Research",
+    ]
+
+
+def test_practice_challenge_locks_until_trade_quest_is_cleared():
+    app = AppTest.from_file(str(ROOT / "learn/app.py"), default_timeout=30)
+    app.session_state["main_nav"] = "Practice Challenge"
+    app.run()
+    assert_clean(app)
+    markdown = "\n".join(item.value for item in app.markdown)
+    assert "Practice Challenge" in markdown
+    assert app.button(key="practice_level_0")
+    assert app.button(key="practice_level_01").disabled
+    app.session_state["completed_lessons"] = ["Trade Quest"]
+    app.run()
+    assert_clean(app)
+    assert not app.button(key="practice_level_01").disabled
+    app.button(key="practice_level_0").click().run()
+    assert_clean(app)
+    assert app.session_state["main_nav"] == "Trade Quest"
+
+
 def test_study_path_opens_trade_quest_without_changing_markets():
     app = AppTest.from_file(str(ROOT / "dashboard/app.py"), default_timeout=45).run()
     assert_clean(app)

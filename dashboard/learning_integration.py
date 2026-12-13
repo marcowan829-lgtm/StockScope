@@ -14,6 +14,7 @@ COURSE_PAGES = [
     ("02B Technical Indicators", "Technical Indicators", "25–35 min"),
     ("03 How Orders Work", "How Orders Work", "8–10 min"),
     ("Trade Quest", "Trade Quest", "5-step game"),
+    ("Practice Challenge", "Practice Challenge", "9 levels"),
     ("04 Researching a Company", "Researching a Company", "15–20 min"),
     ("05 Why Stock Prices Move", "Why Stock Prices Move", "6–8 min"),
     ("06 Risk & Investor Protection", "Risk & Investor Protection", "6–8 min"),
