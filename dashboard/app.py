@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import html
+import os
 import re
+import sys
+from pathlib import Path
 from typing import Iterable
 
 import numpy as np
@@ -15,6 +18,10 @@ from chart_help import chart_help_button, help_chart
 from i18n import ZH, init_language, is_zh, lang_key, language_css, peek_lang, plotly_font, render_language_toggle, t
 from learning_integration import render_learning_page, render_study_launcher
 from watchlist_design import WATCHLIST_STYLE, quote_labels, watchlist_row_html
+
+_LEARN_DIR = str(Path(__file__).resolve().parents[1] / "learn")
+if _LEARN_DIR not in sys.path:
+    sys.path.insert(0, _LEARN_DIR)
 
 
 st.set_page_config(
@@ -414,30 +421,6 @@ APP_STYLE = """
     line-height: 1.2;
   }
   .hero-sub { color: #6a6d78; font-size: 0.98rem; margin: 0 0 0.85rem 0; }
-  div[class*="st-key-home_practice_gate"] [data-testid="stVerticalBlockBorderWrapper"] {
-    background: linear-gradient(160deg, #16352c 0%, #1f4a3d 55%, #245644 100%) !important;
-    border: 1px solid #2f6b57 !important;
-    border-radius: 18px !important;
-    padding: 1.1rem 1.15rem 1.2rem !important;
-    margin: 0 0 1.1rem 0 !important;
-    box-shadow: 0 10px 28px rgba(16, 42, 34, 0.18);
-  }
-  .home-gate-eyebrow {
-    margin: 0 0 0.4rem 0; color: #b7d8cb; font-size: 0.72rem;
-    font-weight: 800; letter-spacing: 0.14em; text-transform: uppercase;
-  }
-  .home-gate-title {
-    margin: 0 0 0.4rem 0; color: #f4faf7; font-size: 1.55rem;
-    font-weight: 800; letter-spacing: -0.03em; line-height: 1.25;
-  }
-  .home-gate-copy {
-    margin: 0 0 0.85rem 0; color: #d5ebe2; font-size: 0.95rem; line-height: 1.6;
-  }
-  div[class*="st-key-home_practice_gate"] [data-testid="stVerticalBlockBorderWrapper"] [data-testid="stVerticalBlockBorderWrapper"] {
-    background: #ffffff !important;
-    border: 1px solid #d7e6df !important;
-    border-radius: 12px !important;
-  }
   .home-index-intro {
     background: #ffffff;
     border: 1px solid #e0e3eb;
@@ -2034,47 +2017,20 @@ def render_index_page() -> None:
     st.caption(data_note)
 
 
-def _open_learn_page(page: str) -> None:
-    st.session_state["_scroll_to_top"] = True
-    st.session_state["main_nav"] = page
-    go_to("Lesson", learn_tab="Start here")
-    st.rerun()
+def _skip_onboarding() -> bool:
+    return os.environ.get("STOCKSCOPE_SKIP_ONBOARDING") == "1"
 
 
-def render_home_practice_gate() -> None:
-    """First thing on Home: choose account-opening practice or a market trade."""
-    with st.container(border=True, key="home_practice_gate"):
-        if is_zh():
-            st.markdown(
-                '<div class="home-gate-eyebrow">PRACTICE · 先玩再開圖</div>'
-                '<div class="home-gate-title">先選一步：開戶，或下一張練習買賣盤</div>'
-                '<p class="home-gate-copy">這是沈浸式練習，不是真實經紀。選完之後，可繼續下滑查看即時圖表與自選。</p>',
-                unsafe_allow_html=True,
-            )
-            account_title, account_copy, account_btn = "我想先學開戶", "五步檢查：戶口、研究、計劃、買賣盤、確認。", "開始交易任務 →"
-            trade_title, trade_copy, trade_btn = "我想練習做交易", "九關闖關：先完成開戶練習，再開八個真實歷史市況關卡。", "進入實戰闖關 →"
-        else:
-            st.markdown(
-                '<div class="home-gate-eyebrow">PRACTICE · START HERE</div>'
-                '<div class="home-gate-title">Choose one: open an account, or practise a trade</div>'
-                '<p class="home-gate-copy">This is a teaching simulation, not a real broker. After you pick, scroll down for live charts and your watchlist.</p>',
-                unsafe_allow_html=True,
-            )
-            account_title, account_copy, account_btn = "I want to open an account", "Five checks before a first order: account, research, plan, order type, confirm.", "Start Trade Quest →"
-            trade_title, trade_copy, trade_btn = "I want to practise a trade", "Nine levels: finish the account game, then eight dated market calls.", "Enter practice challenge →"
-        left, right = st.columns(2, gap="medium")
-        with left:
-            with st.container(border=True):
-                st.markdown(f"**{account_title}**")
-                st.caption(account_copy)
-                if st.button(account_btn, key="home_gate_account", type="primary", width="stretch"):
-                    _open_learn_page("Trade Quest")
-        with right:
-            with st.container(border=True):
-                st.markdown(f"**{trade_title}**")
-                st.caption(trade_copy)
-                if st.button(trade_btn, key="home_gate_trade", width="stretch"):
-                    _open_learn_page("Practice Challenge")
+def render_onboarding() -> None:
+    """First visit: the account checklist, then the rest of the site."""
+    brand, lang = st.columns([4.2, 1], vertical_alignment="center")
+    with brand:
+        st.markdown('<div class="topnav"><div class="brand">StockScope</div></div>', unsafe_allow_html=True)
+    with lang:
+        render_language_toggle()
+    st.markdown('<hr class="nav-rule" />', unsafe_allow_html=True)
+    from trade_quest import render_trade_quest
+    render_trade_quest(onboarding=True)
 
 
 def render_home_learning_entry() -> None:
@@ -2275,7 +2231,6 @@ def render_home() -> None:
         f'<p class="hero-sub">{home_subtitle}</p>',
         unsafe_allow_html=True,
     )
-    render_home_practice_gate()
 
     if is_zh():
         intro_html = (
@@ -2932,26 +2887,32 @@ def render_methods() -> None:
 
 def main() -> None:
     init_state()
+    if _skip_onboarding():
+        st.session_state.setdefault("home_onboarding_done", True)
     reset_viewport_to_top = bool(st.session_state.pop("_scroll_to_top", False))
     apply_pending_widgets()
     st.markdown(APP_STYLE, unsafe_allow_html=True)
     st.markdown(language_css(), unsafe_allow_html=True)
-    render_top_nav()
 
-    nav = st.session_state.nav
-    st.session_state.learn_embedded = nav == "Lesson"
-    if nav == "Lesson":
-        render_learning_page()
-    elif nav == "Home":
-        render_home()
-    elif nav == "Index":
-        render_index_page()
-    elif nav in TOP_NAV[1:]:
-        render_markets(nav)
+    if not st.session_state.get("home_onboarding_done"):
+        render_onboarding()
     else:
-        render_home()
+        render_top_nav()
 
-    render_study_launcher()
+        nav = st.session_state.nav
+        st.session_state.learn_embedded = nav == "Lesson"
+        if nav == "Lesson":
+            render_learning_page()
+        elif nav == "Home":
+            render_home()
+        elif nav == "Index":
+            render_index_page()
+        elif nav in TOP_NAV[1:]:
+            render_markets(nav)
+        else:
+            render_home()
+
+        render_study_launcher()
 
     st.markdown(
         f"<div class='site-footer'>{t('StockScope · classroom prototype · verify definitions and data rights yourself. This tool is not investment advice.')}</div>",

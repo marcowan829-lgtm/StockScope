@@ -79,7 +79,13 @@ def _keep_answers() -> None:
         st.session_state[key] = st.session_state.get(key, value)
 
 
+def _onboarding() -> bool:
+    return bool(st.session_state.get("tq_onboarding"))
+
+
 def _go(step: int) -> None:
+    if _onboarding() and step < 1:
+        step = 1
     _quest()["step"] = step
 
 
@@ -91,7 +97,7 @@ def _restart() -> None:
     for key in DEFAULTS:
         st.session_state.pop(key, None)
     st.session_state.pop("tq_celebrated", None)
-    st.session_state[QUEST_KEY] = {"step": 0}
+    st.session_state[QUEST_KEY] = {"step": 1 if _onboarding() else 0}
 
 
 def _submit() -> None:
@@ -122,16 +128,22 @@ def _stepper(step: int) -> None:
 
 
 def _nav(step: int, ready: bool, hint: str = "Answer the question above to continue.") -> None:
-    with st.container(horizontal=True):
-        st.button(
-            t("← Back"), key=f"tqb_back_{step}", width="stretch",
-            on_click=_go, args=(step - 1,),
-        )
-        label = t("Review my order →") if step == 4 else t("Next step →")
+    label = t("Review my order →") if step == 4 else t("Next step →")
+    if _onboarding() and step == 1:
         st.button(
             label, key=f"tqb_next_{step}", type="primary", width="stretch",
             disabled=not ready, on_click=_go, args=(step + 1,),
         )
+    else:
+        with st.container(horizontal=True):
+            st.button(
+                t("← Back"), key=f"tqb_back_{step}", width="stretch",
+                on_click=_go, args=(step - 1,),
+            )
+            st.button(
+                label, key=f"tqb_next_{step}", type="primary", width="stretch",
+                disabled=not ready, on_click=_go, args=(step + 1,),
+            )
     if not ready:
         st.caption(t(hint))
 
@@ -144,20 +156,35 @@ def _yes_no(key: str, question: str, options: dict[str, str]) -> str | None:
     )
 
 
-def render_trade_quest() -> None:
+def _enter_site() -> None:
+    st.session_state["home_onboarding_done"] = True
+    st.session_state["tq_onboarding"] = False
+    st.session_state["nav"] = "Home"
+    st.session_state["_scroll_to_top"] = True
+
+
+def render_trade_quest(*, onboarding: bool = False) -> None:
+    if onboarding:
+        st.session_state["tq_onboarding"] = True
+        if _quest().get("step", 0) <= 0:
+            _quest()["step"] = 1
     _keep_answers()
     step = _quest().get("step", 0)
 
-    st.markdown(
-        f"""
-        <div class="hero">
-          <div class="eyebrow">{t("PRACTICE GAME · ABOUT 3 MINUTES")}</div>
-          <h1>{t("Trade Quest")}</h1>
-          <p>{t("Five quick checks before your first order. Answer each one to unlock the next.")}</p>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
+    if onboarding:
+        st.subheader(t("Before you use the site"))
+        st.write(t("Walk through these five checks as if you were opening an account and placing a first practice order. The full site opens when you finish."))
+    else:
+        st.markdown(
+            f"""
+            <div class="hero">
+              <div class="eyebrow">{t("PRACTICE GAME · ABOUT 3 MINUTES")}</div>
+              <h1>{t("Trade Quest")}</h1>
+              <p>{t("Five quick checks before your first order. Answer each one to unlock the next.")}</p>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
     st.caption(
         ":material/verified_user: "
         + t("Student learning project · not a licensed broker or adviser · no real order is ever sent.")
@@ -239,11 +266,12 @@ def _step_research() -> None:
             ("tq_res_risk", "Write down one thing that could go wrong."),
         ]
         ready = all([st.checkbox(t(label), key=key) for key, label in items])
-        st.button(
-            t("Show me how in Lesson 04 (your quest is saved)"), key="tqb_lesson04",
-            type="tertiary", icon=":material/school:",
-            on_click=_open_page, args=("04 Researching a Company",),
-        )
+        if not _onboarding():
+            st.button(
+                t("Show me how in Lesson 04 (your quest is saved)"), key="tqb_lesson04",
+                type="tertiary", icon=":material/school:",
+                on_click=_open_page, args=("04 Researching a Company",),
+            )
     _words(
         ("Announcement", "official news a listed company publishes, for example results or a big contract."),
         ("Price trend", "the general direction of the price over weeks or months, not one day."),
@@ -361,13 +389,15 @@ def _render_done() -> None:
             st.markdown(f":green[:material/check_circle:] {t(name_step)}")
         st.caption(t("Order: buy {qty} × DEMO · {name} · {condition}", qty=qty, name=name, condition=condition))
         st.write(t("In real life, pausing for these five checks is the habit that protects beginners most."))
-        with st.container(horizontal=True):
-            st.button(t("Play again"), key="tqb_replay", width="stretch", icon=":material/replay:", on_click=_restart)
+        if _onboarding():
             st.button(
-                t("Continue to Practice Challenge"), key="tqb_to_challenge", type="primary", width="stretch",
-                on_click=_open_page, args=("Practice Challenge",),
+                t("Enter the site →"), key="tqb_enter_site", type="primary", width="stretch",
+                icon=":material/login:", on_click=_enter_site,
             )
-        st.button(
-            t("Back to Learning Home"), key="tqb_home", width="stretch",
-            on_click=_open_page, args=("Learning Home",),
-        )
+        else:
+            with st.container(horizontal=True):
+                st.button(t("Play again"), key="tqb_replay", width="stretch", icon=":material/replay:", on_click=_restart)
+                st.button(
+                    t("Back to Learning Home"), key="tqb_home", type="primary", width="stretch",
+                    on_click=_open_page, args=("Learning Home",),
+                )

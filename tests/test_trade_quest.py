@@ -105,23 +105,23 @@ def test_lesson_link_keeps_quest_progress():
     assert _step(app) == 2
 
 
-def test_home_and_orders_lesson_open_trade_quest():
+def test_home_and_orders_open_practice_challenge():
     app = AppTest.from_file(str(ROOT / "learn/app.py"), default_timeout=30).run()
     assert_clean(app)
-    app.button(key="home_open_trade_quest").click().run()
+    app.button(key="home_open_practice_challenge").click().run()
     assert_clean(app)
-    assert app.session_state["main_nav"] == "Trade Quest"
+    assert app.session_state["main_nav"] == "Practice Challenge"
 
     app.session_state["main_nav"] = "03 How Orders Work"
     app.run()
     assert_clean(app)
-    app.button(key="play_trade_quest_from_orders").click().run()
+    app.button(key="orders_open_practice_challenge").click().run()
     assert_clean(app)
-    assert app.session_state["main_nav"] == "Trade Quest"
+    assert app.session_state["main_nav"] == "Practice Challenge"
     assert "How Orders Work" in app.session_state["completed_lessons"]
 
 
-def test_embedded_learn_imports_trade_quest_from_the_learn_folder():
+def test_embedded_learn_imports_from_the_learn_folder():
     sys.modules.pop("trade_quest", None)
     app = AppTest.from_file(str(ROOT / "dashboard/app.py"), default_timeout=45).run()
     app.button(key="open_study_path").click().run()
@@ -129,57 +129,79 @@ def test_embedded_learn_imports_trade_quest_from_the_learn_folder():
     assert_clean(app)
     markup = "\n".join(item.value for item in app.markdown)
     assert "<h1>Learning Home</h1>" in markup
-    assert app.button(key="home_open_trade_quest")
+    assert app.button(key="home_open_practice_challenge")
 
 
-def test_home_gate_opens_account_and_trade_paths():
+def test_first_visit_starts_the_account_tree_without_a_start_button(monkeypatch):
+    monkeypatch.delenv("STOCKSCOPE_SKIP_ONBOARDING", raising=False)
     app = AppTest.from_file(str(ROOT / "dashboard/app.py"), default_timeout=45).run()
     assert_clean(app)
-    assert app.button(key="home_gate_account")
-    assert app.button(key="home_gate_trade")
-    app.button(key="home_gate_account").click().run()
+    assert not app.session_state.get("home_onboarding_done")
+    assert app.session_state.get("tq_onboarding") is True
+    assert _step(app) == 1
+    assert not any(button.key == "tqb_start" for button in app.button)
+    assert not any(button.key == "open_study_path" for button in app.button)
+    assert not any(pill.key == "nav_pills" for pill in app.pills)
+    assert app.pills(key="lang_pills")
+    assert any("Before you use the site" in item.value for item in app.subheader)
+
+
+def _finish_onboarding_from_step_one(app):
+    app.segmented_control(key="tq_account").set_value("yes").run()
+    app.button(key="tqb_next_1").click().run()
+    app.segmented_control(key="tq_research").set_value("basic").run()
+    app.button(key="tqb_next_2").click().run()
+    app.segmented_control(key="tq_plan_hold").set_value("months").run()
+    app.text_input(key="tq_plan_why").input("Practise a first small order.").run()
+    app.button(key="tqb_next_3").click().run()
+    app.segmented_control(key="tq_order").set_value("limit").run()
+    app.button(key="tqb_next_4").click().run()
+    for key in ("tq_cf_side", "tq_cf_qty", "tq_cf_price", "tq_cf_fees", "tq_cf_loss"):
+        app.checkbox(key=key).check()
+    app.run()
+    app.button(key="tqb_submit").click().run()
     assert_clean(app)
-    assert app.session_state["nav"] == "Lesson"
-    assert app.session_state["main_nav"] == "Trade Quest"
-    app.button(key="back_to_markets").click().run()
-    app.button(key="home_gate_trade").click().run()
+    assert _step(app) == 6
+    app.button(key="tqb_enter_site").click().run()
     assert_clean(app)
-    assert app.session_state["nav"] == "Lesson"
-    assert app.session_state["main_nav"] == "Practice Challenge"
+
+
+def test_finishing_onboarding_opens_the_full_site(monkeypatch):
+    monkeypatch.delenv("STOCKSCOPE_SKIP_ONBOARDING", raising=False)
+    app = AppTest.from_file(str(ROOT / "dashboard/app.py"), default_timeout=45).run()
+    assert_clean(app)
+    _finish_onboarding_from_step_one(app)
+    assert app.session_state["home_onboarding_done"] is True
     assert app.pills(key="nav_pills").options == [
         "Home", "Market Overview", "Screener", "Stock Research",
     ]
+    assert app.button(key="open_study_path")
+    assert not any(button.key == "home_gate_account" for button in app.button)
 
 
-def test_practice_challenge_locks_until_trade_quest_is_cleared():
+def test_practice_challenge_starts_at_the_first_market_level():
     app = AppTest.from_file(str(ROOT / "learn/app.py"), default_timeout=30)
     app.session_state["main_nav"] = "Practice Challenge"
     app.run()
     assert_clean(app)
     markdown = "\n".join(item.value for item in app.markdown)
     assert "Practice Challenge" in markdown
-    assert app.button(key="practice_level_0")
-    assert app.button(key="practice_level_01").disabled
-    app.session_state["completed_lessons"] = ["Trade Quest"]
-    app.run()
-    assert_clean(app)
+    assert not any(button.key == "practice_level_0" for button in app.button)
     assert not app.button(key="practice_level_01").disabled
-    app.button(key="practice_level_0").click().run()
-    assert_clean(app)
-    assert app.session_state["main_nav"] == "Trade Quest"
+    assert app.button(key="practice_level_02").disabled
 
 
-def test_study_path_opens_trade_quest_without_changing_markets():
+def test_study_path_opens_practice_challenge_without_changing_markets():
     app = AppTest.from_file(str(ROOT / "dashboard/app.py"), default_timeout=45).run()
     assert_clean(app)
     app.button(key="open_study_path").click().run()
-    assert app.button(key="study_lesson_6").label.endswith("Trade Quest")
+    assert app.button(key="study_lesson_6").label.endswith("Practice Challenge")
     app.button(key="study_lesson_6").click().run()
     assert_clean(app)
     assert app.session_state["nav"] == "Lesson"
-    assert app.session_state["main_nav"] == "Trade Quest"
+    assert app.session_state["main_nav"] == "Practice Challenge"
     markdown = "\n".join(item.value for item in app.markdown)
-    assert "<h1>Trade Quest</h1>" in markdown
+    assert "Practice Challenge" in markdown
     app.button(key="back_to_markets").click().run()
     assert_clean(app)
     assert app.session_state["nav"] == "Home"

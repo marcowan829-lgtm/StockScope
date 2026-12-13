@@ -1067,13 +1067,19 @@ ZH.update({
     'Play again': '再玩一次',
     'Continue to Practice Challenge': '繼續到實戰闖關',
     'Back to Learning Home': '返回學習主頁',
+    'Before you use the site': '進入網站前',
+    'Walk through these five checks as if you were opening an account and placing a first practice order. The full site opens when you finish.': '請先完成這五個檢查，就像在開戶並提交第一張練習買賣盤。完成後才會打開完整網站。',
+    'Enter the site →': '進入網站 →',
 })
 
 # Combined practice challenge (level-unlock hub).
 ZH.update({
     'Practice Challenge': '實戰闖關',
+    '8 levels': '八關',
     '9 levels': '九關',
+    'Practice Challenge | Eight levels, one run': '實戰闖關｜八關一輪',
     'Practice Challenge | Nine levels, one run': '實戰闖關｜九關一輪',
+    'Clear eight dated market calls, one after another. Each settled call unlocks the next level.': '連續闖過八個有日期的市場決策。每關結算後才解鎖下一關。',
     'Start by practising how a first order works. Then clear eight dated market calls, one after another. Each settled call unlocks the next level.': '先練習第一張買賣盤怎麼下。然後連續闖過八個有日期的市場決策。每關結算後才解鎖下一關。',
     'CHALLENGE MODE · LEVELS': '闖關模式 · 關卡',
     'Levels cleared': '已通關',
@@ -1081,8 +1087,10 @@ ZH.update({
     'Profitable calls': '獲利決策',
     'Careful misses': '虧損決策',
     'Challenge progress: {pct}%': '闖關進度：{pct}%',
+    'Student learning project · virtual money only · no real order is sent.': '學生學習專案 · 僅使用虛擬資金 · 不會發送真實買賣盤。',
     'LEVEL MAP': '關卡地圖',
     'Clear levels in order': '按順序通關',
+    'Eight “Put it to work” market events. Locked levels stay closed until you clear the one before them.': '八課「付諸實踐」的市場事件。未解鎖的關卡要先通過上一關才能打開。',
     'Level 0 is the pre-trade checklist. Levels 1–8 are the eight “Put it to work” market events. Locked levels stay closed until you clear the one before them.': '第 0 關是下單前檢查。第 1–8 關是八課「付諸實踐」的市場事件。未解鎖的關卡要先通過上一關才能打開。',
     'LEVEL': '關卡',
     'Cleared': '已通關',
@@ -1106,11 +1114,14 @@ ZH.update({
     'Choose one option': '選擇一個方案',
     'Lock the answer and settle': '鎖定答案並結算',
     'Restart the whole challenge': '重新開始整個闖關',
+    'This resets all virtual decisions and returns the balance to $800,000.': '這會清除全部虛擬決策，並把餘額重設為 $800,000。',
     'This resets all virtual decisions and returns the balance to $800,000. Trade Quest progress is kept.': '這會清除全部虛擬決策，並把餘額重設為 $800,000。交易任務進度會保留。',
     'Reset challenge': '重置闖關',
     'PRACTICE CHALLENGE': '實戰闖關',
     'Nine levels in one challenge run': '一次闖關，共九關',
+    'Eight levels in one challenge run': '一次闖關，共八關',
     'Clear Trade Quest, then eight dated market decisions. Each level unlocks the next.': '先完成交易任務，再闖八個有日期的市場決策。每關解鎖下一關。',
+    'Eight dated market decisions. Each level unlocks the next.': '八個有日期的市場決策。每關解鎖下一關。',
     'Enter challenge →': '進入闖關 →',
 })
 
