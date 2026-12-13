@@ -58,9 +58,13 @@ def test_full_quest_records_a_practice_order():
     app.run()
     app.button(key="tqb_next_2").click().run()
     assert _step(app) == 3
+    assert app.button(key="tqb_next_3").disabled
 
+    app.segmented_control(key="tq_plan_ready").set_value("no").run()
+    assert app.button(key="tqb_next_3").disabled
     app.segmented_control(key="tq_plan_hold").set_value("months").run()
     app.text_input(key="tq_plan_why").input("Practise a first small order.").run()
+    assert not app.button(key="tqb_next_3").disabled
     app.button(key="tqb_next_3").click().run()
     assert _step(app) == 4
 
@@ -70,10 +74,9 @@ def test_full_quest_records_a_practice_order():
     assert _step(app) == 5
     assert_clean(app)
 
-    assert app.button(key="tqb_submit").disabled
-    for key in ("tq_cf_side", "tq_cf_qty", "tq_cf_price", "tq_cf_fees", "tq_cf_loss"):
-        app.checkbox(key=key).check()
-    app.run()
+    assert not any(button.key == "tqb_submit" for button in app.button)
+    app.segmented_control(key="tq_confirm").set_value("ok").run()
+    assert app.button(key="tqb_submit")
     app.button(key="tqb_submit").click().run()
     assert_clean(app)
     assert _step(app) == 6
@@ -103,6 +106,46 @@ def test_lesson_link_keeps_quest_progress():
     assert_clean(app)
     assert app.session_state["main_nav"] == "04 Researching a Company"
     assert _step(app) == 2
+
+
+def test_a_ready_plan_skips_the_write_form():
+    app = _open_quest()
+    app.button(key="tqb_start").click().run()
+    app.segmented_control(key="tq_account").set_value("yes").run()
+    app.button(key="tqb_next_1").click().run()
+    app.segmented_control(key="tq_research").set_value("basic").run()
+    app.button(key="tqb_next_2").click().run()
+    assert _step(app) == 3
+    assert app.button(key="tqb_next_3").disabled
+    app.segmented_control(key="tq_plan_ready").set_value("yes").run()
+    assert_clean(app)
+    assert not app.button(key="tqb_next_3").disabled
+    assert not any(control.key == "tq_plan_hold" for control in app.segmented_control)
+
+
+def test_confirm_problem_offers_change_or_cancel_instead_of_submit():
+    app = _open_quest()
+    app.button(key="tqb_start").click().run()
+    app.segmented_control(key="tq_account").set_value("yes").run()
+    app.button(key="tqb_next_1").click().run()
+    app.segmented_control(key="tq_research").set_value("basic").run()
+    app.button(key="tqb_next_2").click().run()
+    app.segmented_control(key="tq_plan_ready").set_value("yes").run()
+    app.button(key="tqb_next_3").click().run()
+    app.segmented_control(key="tq_order").set_value("market").run()
+    app.button(key="tqb_next_4").click().run()
+    markdown = "\n".join(item.value for item in app.markdown)
+    assert "Is the buy or sell direction correct?" in markdown
+    assert not any(button.key == "tqb_submit" for button in app.button)
+    app.segmented_control(key="tq_confirm").set_value("issue").run()
+    assert_clean(app)
+    assert app.button(key="tqb_back_5")
+    assert app.button(key="tqb_cancel")
+    assert not any(button.key == "tqb_submit" for button in app.button)
+    app.button(key="tqb_cancel").click().run()
+    assert_clean(app)
+    assert _step(app) == 0
+    assert app.button(key="tqb_start")
 
 
 def test_home_and_orders_open_practice_challenge():
@@ -151,14 +194,11 @@ def _finish_onboarding_from_step_one(app):
     app.button(key="tqb_next_1").click().run()
     app.segmented_control(key="tq_research").set_value("basic").run()
     app.button(key="tqb_next_2").click().run()
-    app.segmented_control(key="tq_plan_hold").set_value("months").run()
-    app.text_input(key="tq_plan_why").input("Practise a first small order.").run()
+    app.segmented_control(key="tq_plan_ready").set_value("yes").run()
     app.button(key="tqb_next_3").click().run()
     app.segmented_control(key="tq_order").set_value("limit").run()
     app.button(key="tqb_next_4").click().run()
-    for key in ("tq_cf_side", "tq_cf_qty", "tq_cf_price", "tq_cf_fees", "tq_cf_loss"):
-        app.checkbox(key=key).check()
-    app.run()
+    app.segmented_control(key="tq_confirm").set_value("ok").run()
     app.button(key="tqb_submit").click().run()
     assert_clean(app)
     assert _step(app) == 6

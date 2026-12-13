@@ -34,6 +34,7 @@ DEFAULTS = {
     "tq_res_news": False,
     "tq_res_trend": False,
     "tq_res_risk": False,
+    "tq_plan_ready": None,
     "tq_plan_hold": None,
     "tq_plan_loss": 10,
     "tq_plan_why": "",
@@ -41,11 +42,7 @@ DEFAULTS = {
     "tq_limit_price": 99.50,
     "tq_stop_price": 102.00,
     "tq_qty": 10,
-    "tq_cf_side": False,
-    "tq_cf_qty": False,
-    "tq_cf_price": False,
-    "tq_cf_fees": False,
-    "tq_cf_loss": False,
+    "tq_confirm": None,
 }
 
 ORDER_INFO = {
@@ -216,7 +213,7 @@ def _render_intro() -> None:
 _INTRO_LINES = {
     "Account": "Do you have an account with a regulated broker?",
     "Research": "Do you know what the company does?",
-    "Plan": "How long will you hold, and how much can you lose?",
+    "Plan": "Have you thought through this trade's plan?",
     "Order type": "Fast, price-controlled or automatic?",
     "Confirm": "One last look before you submit.",
 }
@@ -279,9 +276,7 @@ def _step_research() -> None:
     _nav(2, ready, "Tick all four items to continue." if answer == "none" else "Answer the question above to continue.")
 
 
-def _step_plan() -> None:
-    st.markdown(f"**{t('Write your plan in three answers.')}**")
-    st.caption(t("A plan is decided before you buy, so a bad day does not make the decision for you."))
+def _write_plan() -> bool:
     hold = st.segmented_control(
         t("1. How long do you plan to hold?"),
         ["days", "weeks", "months", "years"], key="tq_plan_hold",
@@ -296,11 +291,32 @@ def _step_plan() -> None:
         t("3. In one sentence, why are you buying?"), key="tq_plan_why",
         placeholder=t("e.g. I want to practise a small first order in a company I researched."),
     )
+    return bool(hold) and bool(str(why or "").strip())
+
+
+def _step_plan() -> None:
+    answer = _yes_no(
+        "tq_plan_ready",
+        "Have you thought through this trade's plan?",
+        {"yes": "Yes — I have thought it through", "no": "Not yet — I still need a plan"},
+    )
+    st.caption(t("A plan covers what you buy, how long you will hold, and the most you can lose."))
+    ready = answer == "yes"
+    hint = "Answer the question above to continue."
+    if answer == "no":
+        st.markdown(f"**{t('Write the plan first, then come back:')}**")
+        ready = _write_plan()
+        hint = "Pick a holding period and write one sentence to continue."
+    elif answer == "yes":
+        st.info(
+            t("Good. You already know what you are buying, how long you will hold, and the most you can lose."),
+            icon=":material/check_circle:",
+        )
     _words(
         ("Holding period", "how long you intend to keep the shares."),
         ("Stop-loss level", "the loss at which you have decided in advance to sell."),
     )
-    _nav(3, bool(hold) and bool(why.strip()), "Pick a holding period and write one sentence to continue.")
+    _nav(3, ready, hint)
 
 
 def _step_order() -> None:
@@ -356,23 +372,49 @@ def _step_confirm() -> None:
         t("Price: {condition} · Fee: ${fee:.2f} · Your planned maximum loss: {pct}% ≈ ${loss:,.2f}",
           condition=condition, fee=FEE_PER_ORDER, pct=loss_pct, loss=amount * loss_pct / 100)
     )
-    st.markdown(f"**{t('Tick each check before submitting:')}**")
-    checks = [
-        ("tq_cf_side", "I am buying, not selling."),
-        ("tq_cf_qty", "The number of shares is what I meant."),
-        ("tq_cf_price", "I am fine with the price condition."),
-        ("tq_cf_fees", "I understand the total cost including the fee."),
-        ("tq_cf_loss", "I can afford to lose my planned maximum loss."),
-    ]
-    ready = all([st.checkbox(t(label), key=key) for key, label in checks])
-    with st.container(horizontal=True):
-        st.button(t("← Change the order"), key="tqb_back_5", width="stretch", on_click=_go, args=(4,))
+    st.markdown(f"**{t('Check once more before you submit:')}**")
+    for item in (
+        "Is the buy or sell direction correct?",
+        "Is the quantity correct?",
+        "Is the price condition acceptable?",
+        "Are the estimated amount and fees clear?",
+        "Is the loss within a range you can accept?",
+    ):
+        st.markdown(f"· {t(item)}")
+    answer = _yes_no(
+        "tq_confirm",
+        "Is this ticket OK?",
+        {"ok": "No problem", "issue": "There is a problem"},
+    )
+    if answer == "issue":
+        st.warning(
+            t("Change the ticket, or cancel this practice order. No broker is contacted either way."),
+            icon=":material/edit:",
+        )
+        with st.container(horizontal=True):
+            st.button(
+                t("← Change the order"), key="tqb_back_5", width="stretch",
+                on_click=_go, args=(4,),
+            )
+            st.button(
+                t("Cancel practice order"), key="tqb_cancel", width="stretch",
+                icon=":material/close:", on_click=_restart,
+            )
+    elif answer == "ok":
+        st.success(
+            t("If these five checks look right, submit the practice order."),
+            icon=":material/check_circle:",
+        )
         st.button(
             t("Submit practice order"), key="tqb_submit", type="primary", width="stretch",
-            icon=":material/send:", disabled=not ready, on_click=_submit,
+            icon=":material/send:", on_click=_submit,
         )
-    if not ready:
-        st.caption(t("Tick all five checks to submit. Found a problem? Go back and change it."))
+    else:
+        st.button(
+            t("← Back"), key="tqb_back_5", width="stretch",
+            on_click=_go, args=(4,),
+        )
+        st.caption(t("Choose whether there is a problem. Submit only appears if everything looks OK."))
 
 
 def _render_done() -> None:
