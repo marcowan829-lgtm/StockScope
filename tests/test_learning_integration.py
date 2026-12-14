@@ -10,8 +10,9 @@ from conftest import ROOT
 PAGES = [
     "Learning Home", "01 Stock Market Basics", "02 Reading Stock Charts",
     "02A Candlestick Patterns", "02B Technical Indicators", "03 How Orders Work",
-    "Practice Challenge", "04 Researching a Company", "05 Why Stock Prices Move",
-    "06 Risk & Investor Protection", "Portfolio Review", "Final Quiz", "Data & Methods",
+    "04 Researching a Company", "05 Why Stock Prices Move",
+    "06 Risk & Investor Protection", "Practice Challenge", "Portfolio Review",
+    "Final Quiz", "Data & Methods",
 ]
 
 

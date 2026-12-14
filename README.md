@@ -34,39 +34,75 @@ Chart-help popups also include a **Want to learn more?** description and an arro
 
 The guide opens with an annotated example drawing: three numbered notes, curved arrows, and highlighted values. Each chart family has its own illustration in `dashboard/chart_examples.py`. Longer explanations are available in the collapsed **Read more** section. Drawings use fictional data and include accessible text descriptions.
 
-## How to run (Windows)
+## How to run (open the local website)
 
-You need **Python 3.11+** and internet (the app downloads market data with `yfinance`).
+You need **Python 3.11+** and internet (the app downloads market data with `yfinance`). Type each line, then press Enter. Stay inside the `dashboard` folder when you start Streamlit.
 
-**1. Get the latest code from GitHub** (Command Prompt or VS Code terminal):
+If you downloaded a ZIP instead of cloning, unzip it and `cd` into that folder first (it may be named `StockScope-main`). Then `cd dashboard` and run the Streamlit command for your computer.
+
+After Streamlit starts, the terminal prints a **Local URL**. Open this in your browser:
+
+**http://localhost:8501**
+
+Leave the terminal open while you use the site. Closing it, or pressing `Ctrl+C` (Windows) / `Control+C` (Mac), stops the app.
+
+### Windows
+
+Open **Command Prompt**, **PowerShell**, or the VS Code terminal.
+
+**First time** (clone, install, start):
 
 ```bat
 git clone https://github.com/marcowan829-lgtm/StockScope.git
 cd StockScope
-```
-
-If you already cloned the folder, open that folder and update it instead of cloning again:
-
-```bat
-cd StockScope
-git pull origin main
-```
-
-**2. Start the website** — you must be inside the `dashboard` folder:
-
-```bat
 cd dashboard
 python -m pip install -r requirements.txt
 python -m streamlit run app.py
 ```
 
-The terminal prints a Local URL. Open **http://localhost:8501** in a browser. Leave the terminal window open while you use the site; closing it stops the app.
+If `python` is not found, use `py` in place of `python` on every line (`py -m pip …`, `py -m streamlit run app.py`).
 
-In VS Code: File → Open Folder → choose `StockScope`, then Terminal → New Terminal, and run the two `cd dashboard` / `python -m streamlit run app.py` commands above.
+**Already have the folder** (update and start):
 
-Shortcut: double-click `dashboard\start_windows.bat`.
+```bat
+cd StockScope
+git pull origin main
+cd dashboard
+python -m streamlit run app.py
+```
 
-If the browser still shows an old layout (Live Quotes / Baseline charts), the old Streamlit process is still running. Close that terminal, then start again from the `dashboard` folder after `git pull`.
+Shortcut: in File Explorer, open the `dashboard` folder and double-click `start_windows.bat`.
+
+In VS Code: File → Open Folder → choose `StockScope`, then Terminal → New Terminal, and run the `cd dashboard` / `python -m streamlit run app.py` commands above.
+
+### Mac (Apple laptop or desktop)
+
+Open **Terminal** (Spotlight, search “Terminal”) or the VS Code terminal. On a Mac, use `python3`, not `python`.
+
+**First time** (clone, install, start):
+
+```bash
+git clone https://github.com/marcowan829-lgtm/StockScope.git
+cd StockScope
+cd dashboard
+python3 -m pip install -r requirements.txt
+python3 -m streamlit run app.py
+```
+
+**Already have the folder** (update and start):
+
+```bash
+cd StockScope
+git pull origin main
+cd dashboard
+python3 -m streamlit run app.py
+```
+
+If `python3` is not found, install Python 3.11+ from https://www.python.org/downloads/ or with Homebrew: `brew install python`.
+
+### If the page looks old
+
+An old Streamlit process is still running. Stop it in that terminal with `Ctrl+C` / `Control+C`, then start again from the `dashboard` folder after `git pull`.
 
 ## Integrated learning
 

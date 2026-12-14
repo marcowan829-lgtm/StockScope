@@ -235,8 +235,8 @@ def test_study_path_opens_practice_challenge_without_changing_markets():
     app = AppTest.from_file(str(ROOT / "dashboard/app.py"), default_timeout=45).run()
     assert_clean(app)
     app.button(key="open_study_path").click().run()
-    assert app.button(key="study_lesson_6").label.endswith("Practice Challenge")
-    app.button(key="study_lesson_6").click().run()
+    assert app.button(key="study_lesson_9").label.endswith("Practice Challenge")
+    app.button(key="study_lesson_9").click().run()
     assert_clean(app)
     assert app.session_state["nav"] == "Lesson"
     assert app.session_state["main_nav"] == "Practice Challenge"

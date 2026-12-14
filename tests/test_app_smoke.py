@@ -10,9 +10,10 @@ def assert_clean(app):
 
 @pytest.mark.parametrize("page", [
     'Learning Home', '01 Stock Market Basics', '02 Reading Stock Charts', '02A Candlestick Patterns',
-    '02B Technical Indicators', '03 How Orders Work', 'Trade Quest', 'Practice Challenge',
+    '02B Technical Indicators', '03 How Orders Work',
     '04 Researching a Company',
-    '05 Why Stock Prices Move', '06 Risk & Investor Protection', 'Portfolio Review',
+    '05 Why Stock Prices Move', '06 Risk & Investor Protection', 'Practice Challenge',
+    'Trade Quest', 'Portfolio Review',
     'Final Quiz', 'Data & Methods',
 ])
 def test_learn_pages(page):

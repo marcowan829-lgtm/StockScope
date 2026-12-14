@@ -2431,15 +2431,18 @@ PAGES = [
     '02A Candlestick Patterns',
     '02B Technical Indicators',
     '03 How Orders Work',
-    'Trade Quest',
-    'Practice Challenge',
     '04 Researching a Company',
     '05 Why Stock Prices Move',
     '06 Risk & Investor Protection',
+    'Practice Challenge',
     'Portfolio Review',
     'Final Quiz',
     'Data & Methods',
 ]
+
+
+def _pick_directory_page() -> None:
+    st.session_state["main_nav"] = st.session_state["directory_nav"]
 
 if _EMBEDDED:
     chosen_page = st.session_state.get("main_nav", "Learning Home")
@@ -2466,7 +2469,16 @@ elif not st.session_state["main_sidebar_collapsed"]:
             st.session_state["main_sidebar_collapsed"] = True
             st.rerun()
         st.markdown(f'**{t("Your study path")}**')
-        chosen_page = st.radio(t('Navigation'), PAGES, key="main_nav", label_visibility="collapsed", format_func=t)
+        current = st.session_state.get("main_nav", "Learning Home")
+        if current not in PAGES:
+            st.radio(
+                t('Navigation'), PAGES, key="directory_nav",
+                label_visibility="collapsed", format_func=t,
+                on_change=_pick_directory_page,
+            )
+            chosen_page = current
+        else:
+            chosen_page = st.radio(t('Navigation'), PAGES, key="main_nav", label_visibility="collapsed", format_func=t)
         _previous_page = st.session_state.get("_last_main_nav_for_scroll")
         _page_changed = _previous_page is not None and _previous_page != chosen_page
         if "_scroll_sequence" not in st.session_state:
